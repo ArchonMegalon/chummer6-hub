@@ -9,7 +9,7 @@ provider readback, or live authority.
 | --- | --- | --- |
 | Implemented | **Yes, candidate source.** The Hub source contains the bounded context store, private controllers, credential separation, authority client, response validator, deterministic fallback, and focused tests. This remains a local port until separately reviewed and merged. | Review and merge can make the implementation part of Hub `main`; they do not change any later axis. |
 | Tested | **Focused local verification required for each exact commit.** Checked-in tests cover cryptographic context references, TTL/capacity, scenario/session/nonce/idempotency binding, revocation and in-flight fencing, private credentials, authority-request binding, response bounds, source anchors, actions, and fallback. A source test result is not hosted runtime proof. | A digest-bound test receipt for the exact commit may establish a test fact, without implying deployability. |
-| Deployable | **No.** The source is compiled into the private AI service, but the process-local store requires an explicit one-replica topology, the Core-owned typed resolver and page-backed anchor authority are not implemented, resealed, deployed, or evidenced, no Avatar environment is present, and neither private edge admits its routes. | A reviewed deployment transaction must consume an exact resealed Core authority package and add the missing private runtime topology and authority configuration, while retaining rollback and provider-disabled gates. |
+| Deployable | **No.** The source is compiled into the private AI service, but the process-local store requires an explicit one-replica topology, this gateway is not integrated with a verified Core-owned typed resolver, page-backed anchors, or current owner/consent authority, no Avatar environment is present, and neither private edge admits its routes. | A reviewed deployment transaction must consume an exact resealed Core authority package and add the missing private runtime topology and authority configuration, while retaining rollback and provider-disabled gates. |
 | Provider enabled | **No.** `CHUMMER_AVATAR_GATEWAY_PROVIDER_ENABLED` is absent from the checked-in runtime and defaults fail-closed. Both existing Build Ghost provider execution and canary gates remain literal `false`. No account, agent, voice, function, scenario, or live-avatar readback is inferred from source. | Separate operator authorization plus grounded team-account/resource receipts and an exact runtime configuration are required. Merely setting service tokens is insufficient. |
 | Live authoritative | **No.** There is no exact image/source-label readback, runtime canary for this gateway, provider transaction, or live request/response receipt. | A later reviewed rollout needs digest-bound runtime and provider evidence. Until then deterministic Chummer-owned fallback is the only honest behavior. |
 
@@ -40,9 +40,11 @@ and invalid answer digests. Failure produces a digest-bound deterministic
 fallback without source anchors or actions.
 
 The Hub contains no static rule lookup and does not synthesize a resolved
-answer. Its `IAvatarRuleAuthorityClient` is only an adapter edge for a later
-Core implementation. A resolved request is not dispatched unless all four
-Core authority bindings are present and exact: the typed-authority contract,
+answer. Its `IAvatarRuleAuthorityClient` is not wired to main's consented
+workspace Rook rule-read service. That service's owner admission and final
+consent revalidation remain separate; caller-supplied context owner IDs and
+package metadata do not replace them. A resolved request is not dispatched
+unless all four Core authority bindings are present and exact: the typed-authority contract,
 package identity, package version, and canonical package SHA-256 digest. Those
 values are included in the authority request digest which every answer must
 echo. They are absent from checked-in runtime configuration.
@@ -59,9 +61,11 @@ failing responses carry no anchors or actions.
 
 ## Remaining blockers
 
-- Implement and prove the Core-owned typed rule resolver and page-backed source
-  anchor authority at the exact private endpoint, reseal its package, and bind
-  the exact package identity, version, and digest at deployment review.
+- Integrate and prove the Core-owned typed rule resolver and page-backed source
+  anchor authority at the exact private endpoint, including host-issued owner
+  authority and current consent. Reseal its package and bind the exact package
+  identity, version, and digest at deployment review. Existing Rook workspace
+  rule reads do not establish that this separate gateway has that authority.
 - Decide and implement a durable audited multi-replica context/revocation store,
   or retain and operationally enforce exactly one replica.
 - Admit the gateway only through a reviewed private-only topology; do not add
