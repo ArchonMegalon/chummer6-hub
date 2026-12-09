@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 AUTHORITY_PATH = ROOT / "eng/core-main-runtime-artifact-authority.json"
 WORKFLOW_PATH = ROOT / ".github/workflows/core-main-runtime-artifact-consumer.yml"
 SCRIPT_PATH = ROOT / "scripts/ai/consume-core-main-runtime-artifact.py"
-AUTHORITY_SHA256 = "11ed148293433b25c503a7347eafbd837c9df675ec6228282a2a74f3d27bcc95"
+AUTHORITY_SHA256 = "ac350b351476b434bc09edcc7a0246df6b3c3179a79fd26a79892a0950065d5e"
 
 
 def load_module():
@@ -281,36 +281,36 @@ def test_committed_authority_is_the_exact_public_main_snapshot() -> None:
         "workflow_id": 315904519,
         "workflow_name": "Core package-plane",
         "workflow_path": ".github/workflows/package-plane.yml",
-        "run_id": 33235802784,
+        "run_id": 34951015819,
         "run_attempt": 1,
         "event": "push",
         "branch": "main",
-        "head_commit": "c06f22c185c7b733637fdb76b3cf333f31716781",
-        "recipe_tree": "ee7696362ccfc18bddd49d42afa5fbf775be846d",
-        "artifact_id": 9709930972,
+        "head_commit": "fe642d59a2899e1f1298271a0ffb80e91355aaf6",
+        "recipe_tree": "51353f120ae10884bef6f6998278c96fab894eba",
+        "artifact_id": 10391071118,
         "artifact_name": (
             "chummer-core-runtime-package-plane-"
-            "c06f22c185c7b733637fdb76b3cf333f31716781"
+            "fe642d59a2899e1f1298271a0ffb80e91355aaf6"
         ),
         "artifact_sha256": (
-            "76297fee6e66a11fd1ab6c15d3585d4264f1ef92594de2f23e2b1fb6a2b36585"
+            "307924e649c9a7bae01ff3aa85b352617bb67667982feb4a2948d8f99f43fac8"
         ),
-        "artifact_size_bytes": 3090383,
+        "artifact_size_bytes": 3360991,
     }
     release = authority["public_release"]
-    assert release["release_id"] == 378884475
+    assert release["release_id"] == 389027043
     assert release["target_commit"] == producer["head_commit"]
     assert release["immutable"] is False
     assert (release["receipt_asset"]["id"], release["receipt_asset"]["sha256"]) == (
-        534800386,
-        "2462b63919656bf9ec8f2a46e526d4d91d9ab1427a13aab6ce8bf7256708f6c1",
+        565399781,
+        "876e4f20e8949ea4c4806d80eeb814ecd34fe1db3e9a546b3af001b4fbf8d5c0",
     )
     assert (release["bundle_asset"]["id"], release["bundle_asset"]["sha256"]) == (
-        534800388,
-        "0ed7f7ed701e65d49b3632843f81463e4ed2a99662f85648da5662bcdc54832f",
+        565399778,
+        "d45350886940a3323ed72a9f7b72ad539e0383e13a55063dcf10c90d491dac1b",
     )
     assert authority["archive"]["member_count"] == 11
-    assert authority["archive"]["uncompressed_size_bytes"] == 3087825
+    assert authority["archive"]["uncompressed_size_bytes"] == 3358433
     assert len(authority["archive"]["members"]) == 11
     assert len(
         [
@@ -319,6 +319,14 @@ def test_committed_authority_is_the_exact_public_main_snapshot() -> None:
             if row["path"].startswith("packages/")
         ]
     ) == 8
+    validator = authority["validator_authority"]
+    assert validator["runtime_source_commit"] == (
+        "54398fa0dfe60b4f00aac40d333882b7f7cc2886"
+    )
+    assert validator["runtime_package_version"] == (
+        "0.0.0-packageplane.candidate.sh54398fa0dfe60"
+    )
+    assert validator["package_recipe_commit"] == producer["head_commit"]
 
 
 def test_committed_owner_authority_rows_are_exact() -> None:
@@ -382,9 +390,9 @@ def test_workflow_is_anonymous_pinned_bounded_and_one_shot() -> None:
     assert lifecycle["env"] == {"PYTHONDONTWRITEBYTECODE": "1"}
     script = lifecycle["run"]
     for value in (
-            "releases/378884475",
+        "releases/389027043",
         "git/ref/tags/${tag}",
-        "core-runtime-package-plane-c06f22c185c7b733637fdb76b3cf333f31716781",
+        "core-runtime-package-plane-fe642d59a2899e1f1298271a0ffb80e91355aaf6",
         "--max-filesize 65536",
         "--max-filesize 16777216",
         "ulimit -f 32768",
@@ -402,6 +410,17 @@ def test_workflow_is_anonymous_pinned_bounded_and_one_shot() -> None:
     assert "Authorization:" not in script
     assert "/latest" not in script
     assert "/actions/artifacts/" not in script
+    assert "--retry 0" in script
+    assert script.count("--write-out ") == 4
+    for label in ("release", "tag", "receipt", "bundle"):
+        assert (
+            "--write-out 'core-public-input " + label
+            + " http=%{http_code} bytes=%{size_download}\\n'"
+        ) in script
+    # Error diagnostics identify the request, not headers, signed redirect
+    # URLs, or response bodies. One-shot fail-closed download policy remains.
+    for forbidden in ("%{url", "%{header", "%{json}", "--verbose", "--trace"):
+        assert forbidden not in script
     after_finalize = script.split('"${consumer}" finalize', 1)[1]
     assert "export_root" not in after_finalize
     assert steps[2]["with"]["path"] == (
@@ -592,7 +611,7 @@ def test_verdict_rejects_v2_and_requires_v3_snapshot() -> None:
     v3 = module.validation_summary(authority, v3_result)
     assert v3["artifact_byte_snapshot"] == {
         "contract": "chummer-hub.core-runtime-package-byte-snapshot/v1",
-        "sha256": "2b22731f357077ac9fd55d050a40bb549f301c1e40b93f28c66a0559065fa04e",
+        "sha256": "85c162bdd2ef868be3a41efff8a94e0da3ead53c5248f0529b86f24440b62aca",
         "member_count": 11,
         "source_path_posture": "not_attested_after_snapshot_capture",
     }

@@ -47,7 +47,9 @@ def unseal_test_repository(repository: Path) -> None:
     for directory, _directory_names, file_names in os.walk(repository):
         Path(directory).chmod(0o755)
         for file_name in file_names:
-            (Path(directory) / file_name).chmod(0o644)
+            path = Path(directory) / file_name
+            if not path.is_symlink():
+                path.chmod(0o644)
 
 
 def seal_test_repository(repository: Path) -> None:
@@ -56,14 +58,67 @@ def seal_test_repository(repository: Path) -> None:
         topdown=False,
     ):
         for file_name in file_names:
-            (Path(directory) / file_name).chmod(0o444)
+            path = Path(directory) / file_name
+            if not path.is_symlink():
+                path.chmod(0o444)
         Path(directory).chmod(0o555)
+
+
+def make_release_shelf_symlink_fixture(module, tmp_path: Path) -> Path:
+    repository = tmp_path / "run-services"
+    (repository / ".git").mkdir(parents=True)
+    generation = (
+        repository
+        / "Chummer.Portal/downloads/.windows-installer-proof/generations/"
+        "generation-f51f0d99252bbe97f075587219b99a04"
+    )
+    visual_target = generation / "visual-audit/windows-installer"
+    visual_target.mkdir(parents=True)
+    (generation / "authority.json").write_text("{}\n", encoding="utf-8")
+    (visual_target / "screenshot.png").write_bytes(b"sealed screenshot")
+    visual_link_parent = repository / "Chummer.Portal/downloads/visual-audit"
+    visual_link_parent.mkdir(parents=True)
+    seal_test_repository(repository)
+    for relative_path, (target, _resolved) in (
+        module.APPROVED_RELEASE_SHELF_SYMLINKS.items()
+    ):
+        link = repository / relative_path
+        link.parent.chmod(0o755)
+        link.symlink_to(target, target_is_directory=True)
+        link.parent.chmod(0o555)
+    return repository
+
+
+def provision_test_core_runtime_bundle(module, source_root: Path) -> None:
+    payload = b"governed test Core runtime bundle"
+    module.CORE_RUNTIME_BUNDLE_SIZE_BYTES = len(payload)
+    module.CORE_RUNTIME_BUNDLE_SHA256 = module.sha256_bytes(payload)
+    bundle_root = source_root.parent / module.CORE_RUNTIME_BUNDLE_DIRECTORY_NAME
+    bundle_root.mkdir(exist_ok=True)
+    archive = bundle_root / module.CORE_RUNTIME_BUNDLE_FILE_NAME
+    archive.write_bytes(payload)
+    archive.chmod(0o444)
+    bundle_root.chmod(0o555)
+    hub_payload = b"governed test Hub package feed"
+    module.HUB_PACKAGE_FEED_INPUTS = {
+        "chummer-hub-packages.inventory.json": (
+            module.sha256_bytes(hub_payload),
+            len(hub_payload),
+        )
+    }
+    hub_root = source_root.parent / module.HUB_PACKAGE_FEED_DIRECTORY_NAME
+    hub_root.mkdir(exist_ok=True)
+    hub_input = hub_root / "chummer-hub-packages.inventory.json"
+    hub_input.write_bytes(hub_payload)
+    hub_input.chmod(0o444)
+    hub_root.chmod(0o555)
 
 
 def make_runner(module, tmp_path: Path, commands: FakeCommands):
     tmp_path.chmod(0o700)
     source = tmp_path / "source"
     source.mkdir()
+    provision_test_core_runtime_bundle(module, source)
     inputs = module.CutoverInputs(
         source_root=source,
         compose_file=source / "docker-compose.public-edge.yml",
@@ -224,6 +279,7 @@ def make_synthetic_runner(module, tmp_path: Path, commands: FakeCommands):
         expected_design_product_content_sha256="b" * 64,
         expected_fleet_media_factory_content_sha256="c" * 64,
     )
+    provision_test_core_runtime_bundle(module, source)
     return module.GovernedCutoverRunner(
         inputs,
         command_runner=commands,
@@ -351,6 +407,96 @@ def test_synthetic_workspace_rejects_symlinked_dependency(
 
     with pytest.raises(module.CutoverError, match="non-symlinked"):
         runner._validate_build_workspace_paths()
+
+
+def test_sealed_repository_accepts_only_exact_release_shelf_symlinks(
+    tmp_path: Path,
+) -> None:
+    module = load_module()
+    repository = make_release_shelf_symlink_fixture(module, tmp_path)
+
+    module.validate_sealed_standalone_repository(repository)
+
+    records = [
+        module._source_file_record(repository, relative_path)
+        for relative_path in sorted(module.APPROVED_RELEASE_SHELF_SYMLINKS)
+    ]
+    assert [record["mode"] for record in records] == ["120000", "120000"]
+    for record in records:
+        target = module.APPROVED_RELEASE_SHELF_SYMLINKS[record["path"]][0]
+        target_bytes = target.encode("utf-8")
+        assert record["size"] == len(target_bytes)
+        assert record["sha256"] == module.sha256_bytes(target_bytes)
+    first = module.source_content_sha256(
+        repository,
+        module.APPROVED_RELEASE_SHELF_SYMLINKS,
+    )
+    second = module.source_content_sha256(
+        repository,
+        reversed(tuple(module.APPROVED_RELEASE_SHELF_SYMLINKS)),
+    )
+    assert first == second
+
+
+@pytest.mark.parametrize(
+    "hostile_target",
+    (
+        "generations/generation-f51f0d99252bbe97f075587219b99a05",
+        "../../../../outside",
+        "/tmp/outside",
+        "generations",
+    ),
+)
+def test_sealed_repository_rejects_release_shelf_symlink_target_drift(
+    tmp_path: Path,
+    hostile_target: str,
+) -> None:
+    module = load_module()
+    repository = make_release_shelf_symlink_fixture(module, tmp_path)
+    relative_path = next(iter(module.APPROVED_RELEASE_SHELF_SYMLINKS))
+    link = repository / relative_path
+    link.parent.chmod(0o755)
+    link.unlink()
+    link.symlink_to(hostile_target, target_is_directory=True)
+    link.parent.chmod(0o555)
+
+    with pytest.raises(
+        module.CutoverError,
+        match="release-shelf symlink|unavailable",
+    ):
+        module.validate_sealed_standalone_repository(repository)
+
+
+def test_sealed_repository_rejects_unapproved_extra_symlink(
+    tmp_path: Path,
+) -> None:
+    module = load_module()
+    repository = make_release_shelf_symlink_fixture(module, tmp_path)
+    extra = repository / "Chummer.Portal/downloads/current"
+    extra.parent.chmod(0o755)
+    extra.symlink_to(
+        ".windows-installer-proof/current",
+        target_is_directory=True,
+    )
+    extra.parent.chmod(0o555)
+
+    with pytest.raises(module.CutoverError, match="unapproved symlink"):
+        module.validate_sealed_standalone_repository(repository)
+
+
+def test_sealed_repository_rejects_approved_link_to_unsealed_target(
+    tmp_path: Path,
+) -> None:
+    module = load_module()
+    repository = make_release_shelf_symlink_fixture(module, tmp_path)
+    target = (
+        repository
+        / next(iter(module.APPROVED_RELEASE_SHELF_SYMLINKS.values()))[1]
+    )
+    target.chmod(0o755)
+
+    with pytest.raises(module.CutoverError, match="source (directories|entries).*sealed"):
+        module.validate_sealed_standalone_repository(repository)
 
 
 def test_synthetic_workspace_requires_exact_private_root_mode(
@@ -519,6 +665,9 @@ def test_synthetic_routing_environment_closes_every_build_source(
     )
     assert environment["CHUMMER_DESIGN_PRODUCT_SOURCE"] == str(
         runner.inputs.design_product_root
+    )
+    assert environment["CHUMMER_HUB_PACKAGE_FEED_SOURCE"] == str(
+        module.hub_package_feed_root(runner.inputs)
     )
     assert environment[
         "CHUMMER_FLEET_MEDIA_FACTORY_CONTRACTS_SOURCE"
@@ -1411,6 +1560,213 @@ def test_candidate_build_rejects_external_source_drift_during_build(
         runner._build_candidates()
 
     assert not runner.candidate_build_info_path.exists()
+
+
+def test_tool_image_build_only_dispatches_one_build_and_writes_private_receipt(
+    tmp_path: Path,
+) -> None:
+    module = load_module()
+    canonical_tool = "sha256:" + "d" * 64
+
+    class Harness(module.GovernedCutoverRunner):
+        def _validate_source(self):
+            return None
+
+        def _write_build_override(self):
+            module.write_private_json(self.build_override, {})
+
+        def _validate_rendered_tool_build_only(self):
+            return None
+
+        def _require_candidate_tags_absent(self):
+            return None
+
+        def _capture_build_source_provenance(self):
+            return {
+                "run-services-source": {"head": self.inputs.expected_head},
+                "hub-registry": {
+                    "head": self.inputs.expected_hub_registry_head,
+                },
+                "design-product": {
+                    "head": self.inputs.expected_design_product_head,
+                },
+                "fleet-media-factory-contracts": {
+                    "head": self.inputs.expected_fleet_media_factory_head,
+                },
+                "synthetic-build-context": {
+                    "dockerignoreSha256": "f" * 64,
+                },
+                "build-dependency-contract": {
+                    "dockerfileSha256": "e" * 64,
+                },
+            }
+
+        def _final_bind_tool_build_inputs(self):
+            return None
+
+        def _resolve_image(self, tag, *, allow_absent=False):
+            if tag == self.tool_build_only_tag:
+                return TOOL_IMAGE
+            if tag == module.TOOL_CANONICAL_TAG:
+                return canonical_tool
+            if tag == module.PORTAL_CANONICAL_TAG:
+                return IMAGE
+            if tag == self.portal_tag and allow_absent:
+                return ""
+            raise AssertionError(f"unexpected image resolution: {tag}")
+
+    def callback(arguments, _timeout, _check):
+        assert arguments[-4:] == [
+            "--profile",
+            "install-linking-postgres-admin",
+            "build",
+            "chummer-install-linking-postgres-admin",
+        ]
+        return module.CommandResult(0, b"", b"")
+
+    commands = FakeCommands(callback)
+    base = make_runner(module, tmp_path, commands)
+    synthetic = tmp_path / "synthetic"
+    synthetic.mkdir()
+    synthetic.chmod(0o700)
+    runner = Harness(
+        replace(base.inputs, synthetic_workspace_root=synthetic),
+        command_runner=commands,
+    )
+    output = tmp_path / (
+        "INSTALL_LINKING_POSTGRES_TOOL_IMAGE_BUILD.cutover-test.json"
+    )
+
+    result = runner.run_tool_image_build_only(output=output)
+
+    assert result == output
+    assert len(commands.calls) == 1
+    assert output.stat().st_mode & 0o777 == 0o600
+    receipt = json.loads(output.read_text(encoding="utf-8"))
+    assert receipt["contractName"] == module.TOOL_IMAGE_BUILD_ONLY_CONTRACT
+    assert receipt["imageId"] == TOOL_IMAGE
+    assert receipt["imageTag"].startswith(
+        "chummer-install-linking-postgres-tool:build-only-"
+    )
+    assert receipt["buildTarget"] == "install-linking-postgres-tool-final"
+    assert receipt["buildOnly"] is True
+    assert receipt["operatorJobCount"] == 0
+    assert receipt["portalImageBuilt"] is False
+    assert receipt["sourceContentManifestContract"] == module.SOURCE_CONTENT_MANIFEST_CONTRACT
+    assert receipt["sourceRepositoryCount"] == 4
+    for field in (
+        "cloudflareMutationAuthorized",
+        "credentialGenerationAuthorized",
+        "databaseMutationAuthorized",
+        "deploymentAuthorized",
+        "networkMutationAuthorized",
+        "volumeMutationAuthorized",
+    ):
+        assert receipt[field] is False
+
+
+def test_tool_image_build_only_has_no_operator_or_deployment_call_path() -> None:
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    runner_class = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef)
+        and node.name == "GovernedCutoverRunner"
+    )
+    method = next(
+        node
+        for node in runner_class.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "run_tool_image_build_only"
+    )
+    called_attributes = {
+        node.func.attr
+        for node in ast.walk(method)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+    }
+    assert called_attributes.isdisjoint(
+        {
+            "_acquire_lease",
+            "_final_bind_compose_inputs",
+            "_materialize",
+            "_run_job",
+            "_validate_rendered_compose",
+            "run_postquiesce_reproof",
+            "verify_source_replay",
+        }
+    )
+    source = ast.get_source_segment(
+        SCRIPT.read_text(encoding="utf-8"),
+        method,
+    )
+    assert source is not None
+    for forbidden in (
+        "docker volume",
+        "compose up",
+        "compose run",
+        "postgresql://",
+    ):
+        assert forbidden not in source.lower()
+
+
+@pytest.mark.parametrize("drift", (None, "core-runtime-bundle", "hub-package-feed-input"))
+def test_tool_image_build_only_binds_current_package_contexts(
+    tmp_path: Path, drift: str | None
+) -> None:
+    module = load_module()
+    payload, _, _ = reviewed_rendered_compose(module)
+    commands = FakeCommands(
+        lambda *_args: module.CommandResult(0, json.dumps(payload).encode(), b"")
+    )
+    runner = make_runner(module, tmp_path, commands)
+    runner.tool_tag = runner.tool_build_only_tag
+    contexts = {
+        "core-runtime-bundle": str(module.core_runtime_bundle_root(runner.inputs)),
+        "design-product": str(runner.inputs.design_product_root),
+        "fleet-media-factory-contracts": str(
+            runner.inputs.fleet_media_factory_root / "src" / "Chummer.Media.Contracts"
+        ),
+        "hub-registry-source": str(runner.inputs.hub_registry_root),
+        "hub-package-feed-input": str(module.hub_package_feed_root(runner.inputs)),
+        "run-services-source": str(runner.inputs.source_root),
+    }
+    for service_name in module.PUBLIC_EDGE_BUILD_SERVICE_TARGETS:
+        service = payload["services"][service_name]
+        service["image"] = runner.portal_tag if service_name == "chummer-portal" else runner.tool_tag
+        service["build"]["context"] = str(runner.inputs.build_context_root)
+        service["build"]["dockerfile"] = str(runner.inputs.source_root / "Chummer.Run.Api/Dockerfile")
+        service["build"]["additional_contexts"] = dict(contexts)
+    if drift:
+        payload["services"]["chummer-install-linking-postgres-admin"]["build"]["additional_contexts"][drift] = "/unreviewed/package"
+        with pytest.raises(module.CutoverError, match="build authority drifted"):
+            runner._validate_rendered_tool_build_only()
+    else:
+        runner._validate_rendered_tool_build_only()
+    assert len(commands.calls) == 1
+    assert commands.calls[0][0][-3:] == ["config", "--format", "json"]
+
+
+@pytest.mark.parametrize("invalid_output", ("existing", "wrong-name", "outside-root"))
+def test_tool_image_build_only_rejects_output_before_dispatch(
+    tmp_path: Path, invalid_output: str
+) -> None:
+    module = load_module()
+    commands = FakeCommands(lambda *_args: pytest.fail("rejected input dispatched a command"))
+    runner = make_runner(module, tmp_path, commands)
+    runner.inputs = replace(runner.inputs, synthetic_workspace_root=tmp_path)
+    output = tmp_path / "INSTALL_LINKING_POSTGRES_TOOL_IMAGE_BUILD.cutover-test.json"
+    if invalid_output == "existing":
+        output.write_text("existing evidence\n", encoding="utf-8")
+    elif invalid_output == "wrong-name":
+        output = tmp_path / "deployment.json"
+    else:
+        output = tmp_path / "nested" / output.name
+    with pytest.raises(module.CutoverError, match="output or synthetic source authority"):
+        runner.run_tool_image_build_only(output=output)
+    assert not commands.calls
+    if invalid_output == "existing":
+        assert output.read_text(encoding="utf-8") == "existing evidence\n"
 
 
 def test_untracked_ignored_file_in_unfiltered_additional_context_is_rejected(

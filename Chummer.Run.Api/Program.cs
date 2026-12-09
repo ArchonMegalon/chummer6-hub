@@ -54,6 +54,7 @@ builder.Services.AddSingleton<IReleaseShelfPublicationReadinessProbe, ReleaseUpl
 builder.Services.AddHostedService<ReleaseShelfPublicationReadinessRefreshService>();
 builder.Services
     .AddControllersWithViews()
+    .AddApplicationPart(typeof(Chummer.Run.Registry.Controllers.HubRegistryController).Assembly)
     .ConfigureApiBehaviorOptions(options =>
     {
         options.InvalidModelStateResponseFactory = context =>
@@ -227,6 +228,7 @@ app.UseExceptionHandler(errorApp =>
         await JsonSerializer.SerializeAsync(context.Response.Body, problem);
     });
 });
+app.UseOriginChapterWorkerLane();
 app.UseForwardedHeaders();
 app.Use(async (context, next) =>
 {
@@ -341,6 +343,7 @@ app.UsePlayAuthorizationApiGate();
 app.UseHubRequestObservability();
 app.UseHubApiRuntimeGuardrails();
 app.UseMiddleware<InstallLinkingRequestAdmissionMiddleware>();
+app.UseMiddleware<AndroidLinkedV2RequestProofMiddleware>();
 app.Use(async (context, next) =>
 {
     if (PublicPlaySessionAccessPolicy.RequiresSessionGrant(context.Request))
@@ -416,6 +419,9 @@ app.UseWhen(
 
 app.UseWebSockets();
 app.UseAuthorization();
+// Registry's explicit control policy authenticates even AllowAnonymous actions.
+// Resolve account ownership after it, and only on the public read endpoints.
+app.UseMiddleware<HubRegistryReadIdentityMiddleware>();
 
 app.MapMethods("/api/health", new[] { HttpMethods.Get, HttpMethods.Head }, () => Results.Json(new
 {
@@ -519,102 +525,8 @@ app.MapMethods("/api/ready/publication", new[] { HttpMethods.Get, HttpMethods.He
             ? StatusCodes.Status200OK
             : StatusCodes.Status503ServiceUnavailable);
 });
-app.MapGet("/downloads/release-evidence/{**path}", (
-    string? path,
-    PublicReleaseManifestService releases,
-    HttpContext context) =>
-{
-    ReleaseShelfSnapshot snapshot = releases.CaptureShelfSnapshot();
-    if (!string.IsNullOrWhiteSpace(snapshot.GenerationId))
-    {
-        context.Response.Headers["X-Chummer-Release-Generation"] = snapshot.GenerationId;
-    }
+app.MapPublicReleaseEvidenceDownloads();
 
-    if (!snapshot.IsLegacy)
-    {
-        ReleaseShelfVerifiedFile? verified = snapshot.OpenVerifiedFile($"release-evidence/{path}");
-        return verified is null
-            ? Results.NotFound()
-            : Results.Stream(verified.Stream, "application/json; charset=utf-8");
-    }
-
-    string? filePath = releases.ResolveReleaseEvidenceFilePath(snapshot, path);
-    return filePath is null
-        ? Results.NotFound()
-        : Results.File(filePath, "application/json; charset=utf-8");
-});
-app.MapGet("/downloads/g/{generationId}/release-evidence/{**path}", (
-    string generationId,
-    string? path,
-    PublicReleaseManifestService releases,
-    HttpContext context) =>
-{
-    try
-    {
-        ReleaseShelfSnapshot snapshot = releases.CaptureShelfGeneration(generationId);
-        context.Response.Headers["X-Chummer-Release-Generation"] = snapshot.GenerationId;
-        ReleaseShelfVerifiedFile? verified = snapshot.OpenVerifiedFile($"release-evidence/{path}");
-        return verified is null
-            ? Results.NotFound()
-            : Results.Stream(verified.Stream, "application/json; charset=utf-8");
-    }
-    catch (InvalidDataException)
-    {
-        return Results.NotFound();
-    }
-    catch (InvalidOperationException)
-    {
-        return Results.NotFound();
-    }
-});
-app.MapGet("/downloads/g/{generationId}/proof/{**path}", (
-    string generationId,
-    string? path,
-    PublicReleaseManifestService releases,
-    HttpContext context) =>
-{
-    try
-    {
-        ReleaseShelfSnapshot snapshot = releases.CaptureShelfGeneration(generationId);
-        context.Response.Headers["X-Chummer-Release-Generation"] = snapshot.GenerationId;
-        ReleaseShelfVerifiedFile? verified = snapshot.OpenVerifiedFile($"proof/{path}");
-        return verified is null
-            ? Results.NotFound()
-            : Results.Stream(verified.Stream, "application/json; charset=utf-8");
-    }
-    catch (InvalidDataException)
-    {
-        return Results.NotFound();
-    }
-    catch (InvalidOperationException)
-    {
-        return Results.NotFound();
-    }
-});
-app.MapGet("/downloads/g/{generationId}/startup-smoke/{**path}", (
-    string generationId,
-    string? path,
-    PublicReleaseManifestService releases,
-    HttpContext context) =>
-{
-    try
-    {
-        ReleaseShelfSnapshot snapshot = releases.CaptureShelfGeneration(generationId);
-        context.Response.Headers["X-Chummer-Release-Generation"] = snapshot.GenerationId;
-        ReleaseShelfVerifiedFile? verified = snapshot.OpenVerifiedFile($"startup-smoke/{path}");
-        return verified is null
-            ? Results.NotFound()
-            : Results.Stream(verified.Stream, "application/json; charset=utf-8");
-    }
-    catch (InvalidDataException)
-    {
-        return Results.NotFound();
-    }
-    catch (InvalidOperationException)
-    {
-        return Results.NotFound();
-    }
-});
 app.MapMethods("/api/rybbit/{**proxyPath}", new[] { "GET", "POST", "OPTIONS" }, ProxyRybbitAsync);
 app.MapPost("/api/desktop-analytics/track", async (
     DesktopAnalyticsTrackRequest request,

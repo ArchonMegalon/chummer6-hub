@@ -283,6 +283,7 @@ def _release_proof_for_windows_installer(
             "install_claim_restore_continue",
             "build_explain_publish",
             "campaign_session_recover_recap",
+            "recover_from_sync_conflict",
             "report_cluster_release_notify",
             "organize_community_and_close_loop",
         ],
@@ -1783,6 +1784,201 @@ def test_windows_installer_verifier_rejects_bulk_bootstrap_installer(tmp_path: P
     assert "is not smaller than payloadSizeBytes" in result.stderr
 
 
+def _write_embedded_bootstrap_case(
+    tmp_path: Path, *, bulk: bool = False, compressed: bool = False,
+) -> tuple[Path, Path]:
+    files_dir = tmp_path / "files"
+    files_dir.mkdir()
+    installer_path = files_dir / "chummer-avalonia-win-x64-installer.exe"
+    payload_path = files_dir / "chummer-avalonia-win-x64-payload.zip"
+    _write_bootstrap_payload(payload_path)
+    if bulk:
+        with zipfile.ZipFile(payload_path, "a") as archive:
+            archive.writestr("runtime/bulk.pack", b"0" * (16 * 1024 * 1024))
+    payload_bytes = payload_path.read_bytes()
+    payload_sha256 = hashlib.sha256(payload_bytes).hexdigest()
+    payload_url = f"https://example.invalid/downloads/files/{payload_path.name}"
+    # A metadata-gate fixture, not a runnable NSIS installer. NSIS compression
+    # may make a real embedded installer smaller than the uncompressed ZIP.
+    body = b"compressed-nsis-fixture" if compressed else payload_bytes
+    installer_bytes = WINDOWS_INSTALLER_STUB + body + (
+        "\nCHUMMER6_BOOTSTRAP_METADATA\n"
+        f"payloadFileName={payload_path.name}\n"
+        f"payloadDownloadUrl={payload_url}\n"
+        f"payloadSha256={payload_sha256}\n"
+        f"payloadSizeBytes={len(payload_bytes)}\n"
+        "payloadAcquisitionMode=embedded\n"
+    ).encode("utf-8")
+    installer_path.write_bytes(installer_bytes)
+    sidecar_path = files_dir / f"{payload_path.name}.json"
+    _write_payload_sidecar(
+        sidecar_path, installer_name=installer_path.name,
+        payload_name=payload_path.name, payload_bytes=payload_bytes,
+    )
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    sidecar["payloadAcquisitionMode"] = "embedded"
+    sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+    manifest_path = tmp_path / "releases.json"
+    _write_bundle_manifest(
+        manifest_path, installer_name=installer_path.name,
+        installer_sha256=hashlib.sha256(installer_bytes).hexdigest(),
+        installer_size_bytes=len(installer_bytes), payload_name=payload_path.name,
+        payload_sha256=payload_sha256, payload_size_bytes=len(payload_bytes),
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["downloads"][0]["payloadAcquisitionMode"] = "embedded"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return files_dir, manifest_path
+
+
+def _run_embedded_bootstrap_case(
+    files_dir: Path, manifest_path: Path, *, require_metadata: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["python3", "-B", str(VERIFY_SCRIPT), "--files-dir", str(files_dir),
+         "--manifest", str(manifest_path), "--require-manifest-row"]
+        + (["--require-embedded-bootstrap-metadata"] if require_metadata else []),
+        text=True, capture_output=True, check=False,
+    )
+
+
+def _refresh_embedded_installer_identity(files_dir: Path, manifest_path: Path) -> None:
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    row = manifest["downloads"][0]
+    installer_bytes = (files_dir / row["fileName"]).read_bytes()
+    row.update(sha256=hashlib.sha256(installer_bytes).hexdigest(), sizeBytes=len(installer_bytes))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+@pytest.mark.parametrize("require_metadata", [False, True])
+@pytest.mark.parametrize("compressed", [False, True])
+def test_windows_installer_verifier_accepts_validated_embedded_bootstrap(
+    tmp_path: Path, require_metadata: bool, compressed: bool,
+) -> None:
+    files_dir, manifest_path = _write_embedded_bootstrap_case(tmp_path, bulk=True, compressed=compressed)
+    result = _run_embedded_bootstrap_case(files_dir, manifest_path, require_metadata=require_metadata)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "windows_installer_payload_gate:ok checked=1" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (b"payloadAcquisitionMode=embedded\n", b"payloadAcquisitionMode=download\n"),
+        (b"payloadAcquisitionMode=embedded\n", b""),
+        (b"payloadAcquisitionMode=embedded\n", b"payloadAcquisitionMode=embedded\n" * 2),
+        (b"payloadAcquisitionMode=embedded\n", b"XpayloadAcquisitionMode=embedded\n"),
+        (b"payloadAcquisitionMode=embedded\n", b"payloadAcquisitionMode=embedded"),
+        (b"payloadFileName=chummer-avalonia", b"payloadFileName=forged-avalonia"),
+        (b"payloadDownloadUrl=https://example.invalid", b"payloadDownloadUrl=https://attacker.invalid"),
+        (b"payloadSha256=", b"payloadSha256=0"),
+        (b"payloadSizeBytes=", b"payloadSizeBytes=1"),
+        (b"\nCHUMMER6_BOOTSTRAP_METADATA\n", b"\n"),
+        (b"\nCHUMMER6_BOOTSTRAP_METADATA\n", b"\nCHUMMER6_BOOTSTRAP_METADATA\n" * 2),
+    ],
+)
+def test_windows_installer_verifier_rejects_forged_embedded_bootstrap_metadata(
+    tmp_path: Path, old: bytes, new: bytes,
+) -> None:
+    files_dir, manifest_path = _write_embedded_bootstrap_case(tmp_path)
+    installer_path = files_dir / "chummer-avalonia-win-x64-installer.exe"
+    original = installer_path.read_bytes()
+    assert old in original
+    installer_path.write_bytes(original.replace(old, new))
+    _refresh_embedded_installer_identity(files_dir, manifest_path)
+    # Embedded mode must verify the trailer even without the optional CLI flag.
+    result = _run_embedded_bootstrap_case(files_dir, manifest_path)
+    assert result.returncode != 0
+    if new == b"payloadAcquisitionMode=embedded\n" * 2:
+        assert "exactly one embedded payloadAcquisitionMode metadata occurrence" in result.stderr
+    else:
+        assert "must contain exactly one validated metadata trailer" in result.stderr
+
+
+@pytest.mark.parametrize("target", ["manifest", "sidecar"])
+@pytest.mark.parametrize("mode", [None, "download", "bundled", "unknown"])
+def test_windows_installer_verifier_rejects_inconsistent_embedded_bootstrap_mode(
+    tmp_path: Path, target: str, mode: str | None,
+) -> None:
+    files_dir, manifest_path = _write_embedded_bootstrap_case(tmp_path)
+    path = manifest_path if target == "manifest" else files_dir / "chummer-avalonia-win-x64-payload.zip.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    row = document["downloads"][0] if target == "manifest" else document
+    if mode is None:
+        row.pop("payloadAcquisitionMode")
+    else:
+        row["payloadAcquisitionMode"] = mode
+    path.write_text(json.dumps(document), encoding="utf-8")
+    result = _run_embedded_bootstrap_case(files_dir, manifest_path)
+    assert result.returncode != 0
+    assert "payloadAcquisitionMode" in result.stderr
+
+
+@pytest.mark.parametrize("excess", [0, 1])
+def test_windows_installer_verifier_bounds_embedded_bootstrap_total_bytes(
+    tmp_path: Path, excess: int,
+) -> None:
+    files_dir, manifest_path = _write_embedded_bootstrap_case(tmp_path)
+    installer_path = files_dir / "chummer-avalonia-win-x64-installer.exe"
+    payload_path = files_dir / "chummer-avalonia-win-x64-payload.zip"
+    installer_bytes = installer_path.read_bytes()
+    maximum = payload_path.stat().st_size + 15 * 1024 * 1024
+    marker = b"\nCHUMMER6_BOOTSTRAP_METADATA\n"
+    installer_path.write_bytes(installer_bytes.replace(
+        marker, b"\0" * (maximum + excess - len(installer_bytes)) + marker,
+    ))
+    _refresh_embedded_installer_identity(files_dir, manifest_path)
+    result = _run_embedded_bootstrap_case(files_dir, manifest_path)
+    if excess:
+        assert result.returncode != 0
+        assert "verified payload size + bootstrap launcher allowance" in result.stderr
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("field", ["payloadSizeBytes", "payloadSha256", "sizeBytes", "sha256"])
+def test_windows_installer_verifier_rejects_embedded_bootstrap_identity_mismatch(
+    tmp_path: Path, field: str,
+) -> None:
+    files_dir, manifest_path = _write_embedded_bootstrap_case(tmp_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    row = manifest["downloads"][0]
+    row[field] = row[field] + 1 if field.endswith("Bytes") else "0" * 64
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    result = _run_embedded_bootstrap_case(files_dir, manifest_path)
+    assert result.returncode != 0
+    prefix = "manifest" if field.startswith("payload") else "manifest Windows installer row"
+    assert f"{prefix} {field}" in result.stderr
+
+
+@pytest.mark.parametrize("explicit_mode", [False, True])
+def test_windows_installer_verifier_keeps_download_bootstrap_stub_cap(
+    tmp_path: Path, explicit_mode: bool,
+) -> None:
+    files_dir, manifest_path = _write_embedded_bootstrap_case(tmp_path, bulk=True)
+    installer_path = files_dir / "chummer-avalonia-win-x64-installer.exe"
+    installer_bytes = installer_path.read_bytes().replace(
+        b"payloadAcquisitionMode=embedded\n", b"payloadAcquisitionMode=download\n",
+    )
+    # Still smaller than the payload: only the original 15 MiB cap rejects it.
+    marker = b"\nCHUMMER6_BOOTSTRAP_METADATA\n"
+    trailer = marker + installer_bytes.split(marker)[1]
+    installer_path.write_bytes(WINDOWS_INSTALLER_STUB + b"\0" * (15 * 1024 * 1024) + trailer)
+    _refresh_embedded_installer_identity(files_dir, manifest_path)
+    for path in (manifest_path, files_dir / "chummer-avalonia-win-x64-payload.zip.json"):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        row = document["downloads"][0] if path == manifest_path else document
+        if explicit_mode:
+            row["payloadAcquisitionMode"] = "download"
+        else:
+            row.pop("payloadAcquisitionMode")
+        path.write_text(json.dumps(document), encoding="utf-8")
+    result = _run_embedded_bootstrap_case(files_dir, manifest_path, require_metadata=True)
+    assert result.returncode != 0
+    assert "bootstrap launchers must be <= 15728640 bytes" in result.stderr
+    assert "is not smaller than payloadSizeBytes" not in result.stderr
+
+
 def test_windows_installer_verifier_accepts_cross_manifest_schema_aliases(
     tmp_path: Path,
 ) -> None:
@@ -1980,6 +2176,9 @@ def test_http_publisher_requires_manifest_bound_embedded_bootstrap_metadata() ->
 
 
 def test_publish_download_bundle_promotes_windows_bootstrap_payload_sidecar(tmp_path: Path) -> None:
+    from test_public_downloads_bundle import write_startup_smoke_fixture
+    from test_windows_installer_visual_proof_gate import _write_visual_audit
+
     bundle_dir = tmp_path / "bundle"
     files_dir = bundle_dir / "files"
     files_dir.mkdir(parents=True)
@@ -1987,7 +2186,7 @@ def test_publish_download_bundle_promotes_windows_bootstrap_payload_sidecar(tmp_
     payload_path = files_dir / "chummer-avalonia-win-x64-payload.zip"
     payload_bytes = _write_bootstrap_payload(payload_path)
     payload_sha256 = hashlib.sha256(payload_bytes).hexdigest()
-    payload_url = f"https://example.invalid/downloads/files/{payload_path.name}"
+    payload_url = f"https://chummer.run/downloads/files/{payload_path.name}"
     installer_bytes = _windows_installer_stub_with_payload_metadata(
         payload_download_url=payload_url,
         payload_sha256=payload_sha256,
@@ -2006,15 +2205,76 @@ def test_publish_download_bundle_promotes_windows_bootstrap_payload_sidecar(tmp_
         installer_name=installer_path.name,
         installer_sha256=hashlib.sha256(installer_bytes).hexdigest(),
         installer_size_bytes=len(installer_bytes),
+        installer_download_url=f"https://chummer.run/downloads/files/{installer_path.name}",
         payload_name=payload_path.name,
         payload_download_url=payload_url,
         payload_sha256=payload_sha256,
         payload_size_bytes=len(payload_bytes),
         release_proof=_release_proof_for_windows_installer(
-            base_url="https://example.invalid"
+            base_url="https://chummer.run"
         ),
     )
-    _write_startup_smoke_receipt(bundle_dir / "startup-smoke", installer_path)
+    # The ordinary publication profile requires both current desktop platforms.
+    linux_path = files_dir / "chummer-avalonia-linux-x64-installer.deb"
+    linux_path.write_bytes(b"synthetic-debian-package-for-bootstrap-publication-test")
+    linux_row = {
+        "artifactId": "avalonia-linux-x64-installer",
+        "head": "avalonia",
+        "platform": "linux",
+        "arch": "x64",
+        "rid": "linux-x64",
+        "kind": "installer",
+        "fileName": linux_path.name,
+        "url": f"https://chummer.run/downloads/files/{linux_path.name}",
+        "sha256": hashlib.sha256(linux_path.read_bytes()).hexdigest(),
+        "sizeBytes": linux_path.stat().st_size,
+    }
+    manifest_path = bundle_dir / "releases.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["downloads"].append(linux_row)
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    localization_path = bundle_dir / "UI_LOCALIZATION_RELEASE_GATE.generated.json"
+    localization_path.write_text(
+        json.dumps(manifest["releaseProof"]["uiLocalizationReleaseGate"], indent=2) + "\n",
+        encoding="utf-8",
+    )
+    readiness_path = bundle_dir / "FLAGSHIP_PRODUCT_READINESS.generated.json"
+    readiness_path.write_text(
+        json.dumps({
+            "contract_name": "chummer.flagship_product_readiness_gate.v1",
+            "generated_at_utc": manifest["releaseProof"]["generatedAt"],
+            "status": "pass",
+            "coverage_gap_keys": [],
+            "launch_critical_nested_blockers": [],
+            "reason": "Synthetic bootstrap publication fixture; not native readiness proof.",
+        }, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    for artifact_path, artifact_row in (
+        (linux_path, linux_row),
+        (installer_path, {**manifest["downloads"][0], "head": "avalonia", "platform": "windows", "rid": "win-x64", "arch": "x64"}),
+    ):
+        write_startup_smoke_fixture(
+            bundle_dir / "startup-smoke", artifact_path, artifact_row, manifest["releaseProof"]["generatedAt"]
+        )
+        receipt_path = bundle_dir / "startup-smoke" / f"startup-smoke-avalonia-{artifact_row['rid']}.receipt.json"
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        receipt["releaseVersion"] = manifest["version"]
+        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+
+    # Synthetic fixture evidence exercises the gate; it is not native Windows proof.
+    audit_path = tmp_path / "visual-audit" / "WINDOWS_INSTALLER_VISUAL_AUDIT.generated.json"
+    audit = _write_visual_audit(audit_path, installer_path=installer_path)
+    startup_receipt = audit["startupReceipt"]
+    assert isinstance(startup_receipt, dict)
+    startup_receipt["path"] = str(
+        bundle_dir / "startup-smoke" / "startup-smoke-avalonia-win-x64.receipt.json"
+    )
+    audit_path.write_text(json.dumps(audit, indent=2) + "\n", encoding="utf-8")
+
+    source_manifest_bytes = (bundle_dir / "releases.json").read_bytes()
+    source_receipt_path = Path(startup_receipt["path"])
+    source_receipt_bytes = source_receipt_path.read_bytes()
 
     deploy_dir = tmp_path / "deploy"
     result = subprocess.run(
@@ -2022,9 +2282,14 @@ def test_publish_download_bundle_promotes_windows_bootstrap_payload_sidecar(tmp_
         cwd=REPO_ROOT,
         env={
             **os.environ,
-            "CHUMMER_PUBLIC_REQUIRED_DESKTOP_PLATFORMS": "windows",
+            "CHUMMER_PUBLIC_REQUIRED_DESKTOP_PLATFORMS": "linux,windows",
+            "CHUMMER_PUBLIC_PUBLICATION_PROFILE": "",
+            "CHUMMER_UI_LOCALIZATION_RELEASE_GATE_PATH": str(localization_path),
+            "CHUMMER_FLAGSHIP_PRODUCT_READINESS_PATH": str(readiness_path),
             "CHUMMER_PUBLIC_EDGE_DOWNLOADS_MIRROR_AUTO": "false",
-            "CHUMMER_PUBLIC_SKIP_STARTUP_SMOKE_FILTER": "true",
+            "CHUMMER_PUBLIC_SKIP_STARTUP_SMOKE_FILTER": "false",
+            "CHUMMER_WINDOWS_INSTALLER_VISUAL_PROOF_PATH": str(tmp_path / "missing-legacy-proof.json"),
+            "CHUMMER_WINDOWS_VISUAL_AUDIT_PUBLISHED_PATH": str(audit_path),
             "PORTAL_MANIFEST_PATH": str(deploy_dir / "releases.json"),
             "PORTAL_DOWNLOADS_DIR": str(deploy_dir),
         },
@@ -2034,6 +2299,7 @@ def test_publish_download_bundle_promotes_windows_bootstrap_payload_sidecar(tmp_
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "windows_installer_visual_proof_gate:ok checked=1 legacy=0 visual_audit=1" in result.stdout
     assert (deploy_dir / "files" / installer_path.name).is_file()
     assert (deploy_dir / "files" / payload_path.name).is_file()
     deployed_sidecar = deploy_dir / "files" / f"{payload_path.name}.json"
@@ -2041,6 +2307,24 @@ def test_publish_download_bundle_promotes_windows_bootstrap_payload_sidecar(tmp_
     sidecar = json.loads(deployed_sidecar.read_text(encoding="utf-8"))
     assert sidecar["fileName"] == payload_path.name
     assert sidecar["installerFileName"] == installer_path.name
+    assert (deploy_dir / "files" / installer_path.name).read_bytes() == installer_bytes
+    assert (deploy_dir / "files" / payload_path.name).read_bytes() == payload_bytes
+    assert (bundle_dir / "releases.json").read_bytes() == source_manifest_bytes
+    assert source_receipt_path.read_bytes() == source_receipt_bytes
+    for manifest_name, rows_key in (
+        ("RELEASE_CHANNEL.generated.json", "artifacts"),
+        ("releases.json", "downloads"),
+    ):
+        rows = json.loads((deploy_dir / manifest_name).read_text(encoding="utf-8"))[rows_key]
+        assert sorted(row["fileName"] for row in rows) == sorted([linux_path.name, installer_path.name])
+        installer_row = next(row for row in rows if row["fileName"] == installer_path.name)
+        assert installer_row["sha256"] == hashlib.sha256(installer_bytes).hexdigest()
+        assert installer_row["sizeBytes"] == len(installer_bytes)
+        assert installer_row["installerMode"] == "bootstrap"
+        assert installer_row["payloadFileName"] == payload_path.name
+        assert installer_row["payloadDownloadUrl"] == payload_url
+        assert installer_row["payloadSha256"] == payload_sha256
+        assert installer_row["payloadSizeBytes"] == len(payload_bytes)
 
 
 def test_windows_installer_verifier_rejects_non_windows_executable(tmp_path: Path) -> None:
