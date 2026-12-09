@@ -4,17 +4,17 @@
     "net10.0": {
       "Chummer.Hub.Registry.Contracts": {
         "type": "Direct",
-        "requested": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-        "resolved": "0.1.0-packageplane.candidate.sh1852ea4eef6d",
-        "contentHash": "WrqZRC6a6I8LpI0rPah5DwEtpOFSqYBDRAzbISEXx0K8IvMZ3SuYcioaSRGfRJ3da+YDuPKauyjfLtqBvLVflg=="
+        "requested": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+        "resolved": "0.1.2-packageplane.20261125.sh6b6b1a95",
+        "contentHash": "fMoAgWg/MT5GKOjp9TsXOXYIJqkEPjiav4F8P7vMzVCjZS5GShIu6Thz4Dda0VN8rW0zV8Fbaa14T3ZzT8fuzg=="
       },
       "Chummer.Run.Registry": {
         "type": "Direct",
-        "requested": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-        "resolved": "0.1.0-packageplane.candidate.sh1852ea4eef6d",
-        "contentHash": "SDZcJvboKcjicQHI9+hr1Jh+VbphS1vhtuSuXLRViT7prRnzvuxr4fRT1grxCaw4zzQ9S+yuRI4XDNz64ENGng==",
+        "requested": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+        "resolved": "0.1.2-packageplane.20261125.sh6b6b1a95",
+        "contentHash": "vvxTSLIaeiYSs52TxDGe3Pp2J05w7ARUNMCaQqHXM81Rb3kyZYQx0H9sDnNnTEJUdpGC5sN3QWGgf6sQRpi85A==",
         "dependencies": {
-          "Chummer.Hub.Registry.Contracts": "0.1.0-packageplane.candidate.sh1852ea4eef6d"
+          "Chummer.Hub.Registry.Contracts": "0.1.2-packageplane.20261125.sh6b6b1a95"
         }
       },
       "Microsoft.NET.Test.Sdk": {
@@ -46,76 +46,76 @@
       },
       "Chummer.Application": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "p8FZNl1CoCfP+S+ldUcLnSM2tolzN38LPGuTKdZ0oRbM7F/R3o9elvdtMsKE2Qt0bBAR62FF4AiLAPoYv+suqw==",
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "j4ygpMIhxZSQO5KoBkk4/8nphi0cBcOyZs9q246JRogGNmUPhjYHALrU68KbaaJfylvX6zhL+2KQE8MFFFteAg==",
         "dependencies": {
-          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Hub.Registry.Contracts": "0.0.0-packageplane.20260721.1",
           "Chummer.Run.Contracts": "0.0.0-packageplane.20260721.1"
         }
       },
       "Chummer.Engine.Contracts": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "WpYqGAZwLay21JNBsqFdqRwXS87nB0WJiNVfLW0cUPABXriXGw76McFHw+bU/UtdvobhpPJh+fkmu2nSlD9hkw=="
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "9OeKSP0Fqn/niuRhPKEAlB+ZceoRnFOuMEW8FzvGgUkSjsWVQz7vNwplJ3GPNyiEtmKnrnGW3GK9lVoMmqlAUA=="
       },
       "Chummer.Engine.GmCharacterEdits": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "y6fpXZITa5XYWFPahASNc+M5saeitoz0+RlqPR2UEdIe90/1n9ETD5CUqRwY5ayLwlUQYZCWNt4aFVE6JKxAWw==",
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "ajodqXRjtNpoCnReTCZcbziffbpT7FpLzT6xBshSSWQirlUAIpAF/U3A6HVTwfX77BDgjunCgFiVxtprNA52Jw==",
         "dependencies": {
-          "Chummer.Application": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Application": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Hub.Registry.Contracts": "0.0.0-packageplane.20260721.1",
-          "Chummer.Infrastructure": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Rulesets.Hosting": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Rulesets.Sr5": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Rulesets.Sr6": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Infrastructure": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Rulesets.Hosting": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Rulesets.Sr5": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Rulesets.Sr6": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Run.Contracts": "0.0.0-packageplane.20260721.1"
         }
       },
       "Chummer.Infrastructure": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "UaOl9u5JdE02fY8Ju+TAgt8BaA060s1TmwMWZvIywgySRVc7rwzveJYF4Mt7Co0WuEaFqLTxImnWv+qMvFmfkA==",
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "zXl3S8D1u130xfs5wTDDmn+6S77tCaZFo1VKniALWS28IO/uYfvnwSxkaSdiVweP6lgCOnnt6mvlvT+BRFOGXw==",
         "dependencies": {
-          "Chummer.Application": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Application": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Hub.Registry.Contracts": "0.0.0-packageplane.20260721.1",
-          "Chummer.Rulesets.Hosting": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Rulesets.Sr5": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Rulesets.Sr6": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Rulesets.Hosting": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Rulesets.Sr5": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Rulesets.Sr6": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Run.Contracts": "0.0.0-packageplane.20260721.1",
           "SharpCompress": "0.50.1"
         }
       },
       "Chummer.Rulesets.Hosting": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "B65T0LqUwXyVXwoyPPeLd2b9lBCgN8CNbDu1232aLmU26eyU4XCwOhb1ZgPFvER3wE1eaIfWhmQrxgkzF/uatg==",
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "yKIGihKJdH6S1rUckv2q1pE1ukQ5Y04nxvmCKDuymrsVkTKxPJrw+PAN7/HH7/gR1fSgmKl4h9uPzcpD0lliZA==",
         "dependencies": {
-          "Chummer.Application": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Application": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Run.Contracts": "0.0.0-packageplane.20260721.1"
         }
       },
       "Chummer.Rulesets.Sr5": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "lESnmbcCZPSnNA9M2cB5/jrI4QJ5Ga6vo/l+CMKt7qjy1ToFpjA7TG6A+131WE3v0ssSOfRdUTf2q1Dm0RKC/Q==",
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "wsDrZWKq9muuR8wTg0R4GajFwPciY84tJt36tLH2oO+I6uM7TkO4fc56H5ImDKPfYJ4RZW6OdQMWUn2hfvvALQ==",
         "dependencies": {
-          "Chummer.Application": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Application": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Run.Contracts": "0.0.0-packageplane.20260721.1"
         }
       },
       "Chummer.Rulesets.Sr6": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "A1VjW6R18jFbb55MRNpYfSYgSFv2zHvoXvMtI+9QMUYpWzntJtNtEWROePdm+OogzasJavI90xNbCk5r+n0FjA==",
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "46M+Ej1fMALMz32f1POknPeEhkNFPDHkJbZJUq4W5ye0pwrKCu68lGhHiyjm8p1Anaz0HIkKqrraD5uGmpDeZA==",
         "dependencies": {
-          "Chummer.Application": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Application": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Run.Contracts": "0.0.0-packageplane.20260721.1"
         }
       },
@@ -201,7 +201,7 @@
       "chummer.campaign.contracts": {
         "type": "Project",
         "dependencies": {
-          "Chummer.Engine.Contracts": "[0.0.0-packageplane.candidate.sh60112dccb6a3f, )"
+          "Chummer.Engine.Contracts": "[0.0.0-packageplane.candidate.sh5160e78a60bce, )"
         }
       },
       "chummer.control.contracts": {
@@ -213,14 +213,15 @@
       "chummer.run.api": {
         "type": "Project",
         "dependencies": {
-          "Chummer.Campaign.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-          "Chummer.Control.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-          "Chummer.Engine.Contracts": "[0.0.0-packageplane.candidate.sh60112dccb6a3f, )",
-          "Chummer.Engine.GmCharacterEdits": "[0.0.0-packageplane.candidate.sh60112dccb6a3f, )",
-          "Chummer.Hub.Registry.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-          "Chummer.Run.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-          "Chummer.Run.Registry": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-          "Chummer.World.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
+          "Chummer.Campaign.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Control.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Engine.Contracts": "[0.0.0-packageplane.candidate.sh5160e78a60bce, )",
+          "Chummer.Engine.GmCharacterEdits": "[0.0.0-packageplane.candidate.sh5160e78a60bce, )",
+          "Chummer.Hub.Registry.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Run.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Run.Registry": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Storage.Teable": "[1.0.0, )",
+          "Chummer.World.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
           "Npgsql": "[10.0.3, )",
           "YamlDotNet": "[16.3.0, )"
         }
@@ -228,10 +229,21 @@
       "chummer.run.contracts": {
         "type": "Project",
         "dependencies": {
-          "Chummer.Engine.Contracts": "[0.0.0-packageplane.candidate.sh60112dccb6a3f, )",
-          "Chummer.Hub.Registry.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-          "Chummer.Play.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )"
+          "Chummer.Engine.Contracts": "[0.0.0-packageplane.candidate.sh5160e78a60bce, )",
+          "Chummer.Hub.Registry.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Play.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )"
         }
+      },
+      "chummer.run.identity": {
+        "type": "Project",
+        "dependencies": {
+          "Chummer.Control.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Run.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Storage.Teable": "[1.0.0, )"
+        }
+      },
+      "chummer.storage.teable": {
+        "type": "Project"
       },
       "chummer.world.contracts": {
         "type": "Project"
@@ -240,17 +252,17 @@
     "net10.0-windows7.0": {
       "Chummer.Hub.Registry.Contracts": {
         "type": "Direct",
-        "requested": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-        "resolved": "0.1.0-packageplane.candidate.sh1852ea4eef6d",
-        "contentHash": "WrqZRC6a6I8LpI0rPah5DwEtpOFSqYBDRAzbISEXx0K8IvMZ3SuYcioaSRGfRJ3da+YDuPKauyjfLtqBvLVflg=="
+        "requested": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+        "resolved": "0.1.2-packageplane.20261125.sh6b6b1a95",
+        "contentHash": "fMoAgWg/MT5GKOjp9TsXOXYIJqkEPjiav4F8P7vMzVCjZS5GShIu6Thz4Dda0VN8rW0zV8Fbaa14T3ZzT8fuzg=="
       },
       "Chummer.Run.Registry": {
         "type": "Direct",
-        "requested": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-        "resolved": "0.1.0-packageplane.candidate.sh1852ea4eef6d",
-        "contentHash": "SDZcJvboKcjicQHI9+hr1Jh+VbphS1vhtuSuXLRViT7prRnzvuxr4fRT1grxCaw4zzQ9S+yuRI4XDNz64ENGng==",
+        "requested": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+        "resolved": "0.1.2-packageplane.20261125.sh6b6b1a95",
+        "contentHash": "vvxTSLIaeiYSs52TxDGe3Pp2J05w7ARUNMCaQqHXM81Rb3kyZYQx0H9sDnNnTEJUdpGC5sN3QWGgf6sQRpi85A==",
         "dependencies": {
-          "Chummer.Hub.Registry.Contracts": "0.1.0-packageplane.candidate.sh1852ea4eef6d"
+          "Chummer.Hub.Registry.Contracts": "0.1.2-packageplane.20261125.sh6b6b1a95"
         }
       },
       "Microsoft.NET.Test.Sdk": {
@@ -282,76 +294,76 @@
       },
       "Chummer.Application": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "p8FZNl1CoCfP+S+ldUcLnSM2tolzN38LPGuTKdZ0oRbM7F/R3o9elvdtMsKE2Qt0bBAR62FF4AiLAPoYv+suqw==",
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "j4ygpMIhxZSQO5KoBkk4/8nphi0cBcOyZs9q246JRogGNmUPhjYHALrU68KbaaJfylvX6zhL+2KQE8MFFFteAg==",
         "dependencies": {
-          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Hub.Registry.Contracts": "0.0.0-packageplane.20260721.1",
           "Chummer.Run.Contracts": "0.0.0-packageplane.20260721.1"
         }
       },
       "Chummer.Engine.Contracts": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "WpYqGAZwLay21JNBsqFdqRwXS87nB0WJiNVfLW0cUPABXriXGw76McFHw+bU/UtdvobhpPJh+fkmu2nSlD9hkw=="
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "9OeKSP0Fqn/niuRhPKEAlB+ZceoRnFOuMEW8FzvGgUkSjsWVQz7vNwplJ3GPNyiEtmKnrnGW3GK9lVoMmqlAUA=="
       },
       "Chummer.Engine.GmCharacterEdits": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "y6fpXZITa5XYWFPahASNc+M5saeitoz0+RlqPR2UEdIe90/1n9ETD5CUqRwY5ayLwlUQYZCWNt4aFVE6JKxAWw==",
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "ajodqXRjtNpoCnReTCZcbziffbpT7FpLzT6xBshSSWQirlUAIpAF/U3A6HVTwfX77BDgjunCgFiVxtprNA52Jw==",
         "dependencies": {
-          "Chummer.Application": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Application": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Hub.Registry.Contracts": "0.0.0-packageplane.20260721.1",
-          "Chummer.Infrastructure": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Rulesets.Hosting": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Rulesets.Sr5": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Rulesets.Sr6": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Infrastructure": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Rulesets.Hosting": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Rulesets.Sr5": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Rulesets.Sr6": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Run.Contracts": "0.0.0-packageplane.20260721.1"
         }
       },
       "Chummer.Infrastructure": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "UaOl9u5JdE02fY8Ju+TAgt8BaA060s1TmwMWZvIywgySRVc7rwzveJYF4Mt7Co0WuEaFqLTxImnWv+qMvFmfkA==",
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "zXl3S8D1u130xfs5wTDDmn+6S77tCaZFo1VKniALWS28IO/uYfvnwSxkaSdiVweP6lgCOnnt6mvlvT+BRFOGXw==",
         "dependencies": {
-          "Chummer.Application": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Application": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Hub.Registry.Contracts": "0.0.0-packageplane.20260721.1",
-          "Chummer.Rulesets.Hosting": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Rulesets.Sr5": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Rulesets.Sr6": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Rulesets.Hosting": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Rulesets.Sr5": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Rulesets.Sr6": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Run.Contracts": "0.0.0-packageplane.20260721.1",
           "SharpCompress": "0.50.1"
         }
       },
       "Chummer.Rulesets.Hosting": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "B65T0LqUwXyVXwoyPPeLd2b9lBCgN8CNbDu1232aLmU26eyU4XCwOhb1ZgPFvER3wE1eaIfWhmQrxgkzF/uatg==",
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "yKIGihKJdH6S1rUckv2q1pE1ukQ5Y04nxvmCKDuymrsVkTKxPJrw+PAN7/HH7/gR1fSgmKl4h9uPzcpD0lliZA==",
         "dependencies": {
-          "Chummer.Application": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Application": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Run.Contracts": "0.0.0-packageplane.20260721.1"
         }
       },
       "Chummer.Rulesets.Sr5": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "lESnmbcCZPSnNA9M2cB5/jrI4QJ5Ga6vo/l+CMKt7qjy1ToFpjA7TG6A+131WE3v0ssSOfRdUTf2q1Dm0RKC/Q==",
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "wsDrZWKq9muuR8wTg0R4GajFwPciY84tJt36tLH2oO+I6uM7TkO4fc56H5ImDKPfYJ4RZW6OdQMWUn2hfvvALQ==",
         "dependencies": {
-          "Chummer.Application": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Application": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Run.Contracts": "0.0.0-packageplane.20260721.1"
         }
       },
       "Chummer.Rulesets.Sr6": {
         "type": "Transitive",
-        "resolved": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-        "contentHash": "A1VjW6R18jFbb55MRNpYfSYgSFv2zHvoXvMtI+9QMUYpWzntJtNtEWROePdm+OogzasJavI90xNbCk5r+n0FjA==",
+        "resolved": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+        "contentHash": "46M+Ej1fMALMz32f1POknPeEhkNFPDHkJbZJUq4W5ye0pwrKCu68lGhHiyjm8p1Anaz0HIkKqrraD5uGmpDeZA==",
         "dependencies": {
-          "Chummer.Application": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
-          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh60112dccb6a3f",
+          "Chummer.Application": "0.0.0-packageplane.candidate.sh5160e78a60bce",
+          "Chummer.Engine.Contracts": "0.0.0-packageplane.candidate.sh5160e78a60bce",
           "Chummer.Run.Contracts": "0.0.0-packageplane.20260721.1"
         }
       },
@@ -437,7 +449,7 @@
       "chummer.campaign.contracts": {
         "type": "Project",
         "dependencies": {
-          "Chummer.Engine.Contracts": "[0.0.0-packageplane.candidate.sh60112dccb6a3f, )"
+          "Chummer.Engine.Contracts": "[0.0.0-packageplane.candidate.sh5160e78a60bce, )"
         }
       },
       "chummer.control.contracts": {
@@ -449,14 +461,15 @@
       "chummer.run.api": {
         "type": "Project",
         "dependencies": {
-          "Chummer.Campaign.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-          "Chummer.Control.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-          "Chummer.Engine.Contracts": "[0.0.0-packageplane.candidate.sh60112dccb6a3f, )",
-          "Chummer.Engine.GmCharacterEdits": "[0.0.0-packageplane.candidate.sh60112dccb6a3f, )",
-          "Chummer.Hub.Registry.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-          "Chummer.Run.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-          "Chummer.Run.Registry": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-          "Chummer.World.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
+          "Chummer.Campaign.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Control.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Engine.Contracts": "[0.0.0-packageplane.candidate.sh5160e78a60bce, )",
+          "Chummer.Engine.GmCharacterEdits": "[0.0.0-packageplane.candidate.sh5160e78a60bce, )",
+          "Chummer.Hub.Registry.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Run.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Run.Registry": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Storage.Teable": "[1.0.0, )",
+          "Chummer.World.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
           "Npgsql": "[10.0.3, )",
           "YamlDotNet": "[16.3.0, )"
         }
@@ -464,10 +477,21 @@
       "chummer.run.contracts": {
         "type": "Project",
         "dependencies": {
-          "Chummer.Engine.Contracts": "[0.0.0-packageplane.candidate.sh60112dccb6a3f, )",
-          "Chummer.Hub.Registry.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )",
-          "Chummer.Play.Contracts": "[0.1.0-packageplane.candidate.sh1852ea4eef6d, )"
+          "Chummer.Engine.Contracts": "[0.0.0-packageplane.candidate.sh5160e78a60bce, )",
+          "Chummer.Hub.Registry.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Play.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )"
         }
+      },
+      "chummer.run.identity": {
+        "type": "Project",
+        "dependencies": {
+          "Chummer.Control.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Run.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
+          "Chummer.Storage.Teable": "[1.0.0, )"
+        }
+      },
+      "chummer.storage.teable": {
+        "type": "Project"
       },
       "chummer.world.contracts": {
         "type": "Project"

@@ -19,12 +19,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = ROOT / "scripts" / "ai" / "validate-core-package-artifact.py"
-SELECTED_CORE_COMMIT = "60112dccb6a3faad330d32c3c98eef0aa81d97af"
+SELECTED_CORE_COMMIT = "54398fa0dfe60b4f00aac40d333882b7f7cc2886"
 SELECTED_CORE_LOCK_PATH = (
     ROOT / "tests" / "fixtures" / f"core-runtime-package-plane.{SELECTED_CORE_COMMIT[:12]}.lock.json"
 )
 SELECTED_CORE_LOCK_SHA256 = (
-    "f870a67049e7b8f16b90709d66b8eca82ce774240f32a21a0fbeef81ad07f97a"
+    "497b5eed9499726042ab04db3a9161ce3e69eacb4958388c4c880c9931ad5a5c"
 )
 SELECTED_CORE_LOCK_BYTES = SELECTED_CORE_LOCK_PATH.read_bytes()
 if hashlib.sha256(SELECTED_CORE_LOCK_BYTES).hexdigest() != SELECTED_CORE_LOCK_SHA256:
@@ -469,6 +469,10 @@ def test_fixture_mirrors_current_producer_receipt_semantics(tmp_path: Path) -> N
     fixture = build_fixture(tmp_path)
 
     assert fixture.lock == SELECTED_CORE_LOCK
+    assert SOURCE_COMMIT == module.RUNTIME_SOURCE_COMMIT == SELECTED_CORE_COMMIT
+    assert PACKAGE_VERSION == module.RUNTIME_PACKAGE_VERSION == (
+        "0.0.0-packageplane.candidate.sh54398fa0dfe60"
+    )
     assert SELECTED_CORE_LOCK_SHA256 == digest(SELECTED_CORE_LOCK_BYTES)
     assert tuple(SELECTED_CORE_LOCK["allowed_recipe_delta"]) == (
         module.EXPECTED_ALLOWED_RECIPE_DELTA
@@ -565,7 +569,7 @@ def test_fixture_mirrors_current_producer_receipt_semantics(tmp_path: Path) -> N
 def test_sealed_public_handoff_recipe_has_no_additive_policy_profile() -> None:
     module = load_module()
     assert module.PUBLIC_HANDOFF_RECIPE_COMMIT == (
-        "c06f22c185c7b733637fdb76b3cf333f31716781"
+        "fe642d59a2899e1f1298271a0ffb80e91355aaf6"
     )
     assert module.PUBLIC_HANDOFF_ALLOWED_RECIPE_DELTA == (
         module.EXPECTED_ALLOWED_RECIPE_DELTA
@@ -573,6 +577,31 @@ def test_sealed_public_handoff_recipe_has_no_additive_policy_profile() -> None:
     assert module.PUBLIC_HANDOFF_BUILD_AUTHORITY_PATHS == (
         module.EXPECTED_BUILD_AUTHORITY_PATHS
     )
+
+
+@pytest.mark.parametrize(
+    ("field", "historical_value"),
+    [
+        ("runtime_source_commit", "f7500ef8c2f597bac67bc3f53620d50b7a17d00a"),
+        ("runtime_package_version", "0.0.0-packageplane.candidate.shf7500ef8c2f59"),
+        ("runtime_source_commit", "aeeb4717633e3528fbec9cadd8233c4ac094503b"),
+        ("runtime_package_version", "0.0.0-packageplane.candidate.shaeeb4717633e3"),
+        ("runtime_source_commit", "181faa98a540294b72e6fe177751fd4308590fae"),
+        ("runtime_package_version", "0.0.0-packageplane.candidate.sh181faa98a5402"),
+        ("runtime_source_commit", "3bc5fe725fd2bbbad0333c5c7a3f849e53808c4f"),
+        ("runtime_package_version", "0.0.0-packageplane.candidate.sh3bc5fe725fd2b"),
+    ],
+)
+def test_historical_runtime_authority_cannot_replace_current_policy(
+    tmp_path: Path, field: str, historical_value: str
+) -> None:
+    module = load_module()
+    fixture = build_fixture(tmp_path)
+    fixture.authority[field] = historical_value
+    write_json(fixture.authority_path, fixture.authority)
+
+    with pytest.raises(module.ArtifactValidationError, match=field + " differs"):
+        module.load_authority(fixture.authority_path)
 
 
 @pytest.mark.parametrize(

@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Read-only post-deploy probe for Chummer's Android App Links association file.
 
-This validates the served association bytes only; it does not evaluate device state.
+Opt-in only: validates bytes against an explicitly supplied document constrained
+to the documented Play signer. It does not authorize replacing existing live
+associations or evaluate device state. See docs/ANDROID_APP_LINKS.md.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import stat
 import sys
 from dataclasses import asdict, dataclass
@@ -22,14 +25,12 @@ from urllib.request import (
 )
 
 
-CONTRACT_NAME = "chummer.android.digital_asset_links_postdeploy/v1"
+CONTRACT_NAME = "chummer.android.digital_asset_links_postdeploy/v2"
 ASSET_LINKS_URL = "https://chummer.run/.well-known/assetlinks.json"
-TRACKED_ASSET_LINKS = (
-    Path(__file__).resolve().parents[1]
-    / "Chummer.Run.Api"
-    / "wwwroot"
-    / ".well-known"
-    / "assetlinks.json"
+# This is documented installed-APK evidence, not a complete rotation policy.
+# Extend only with reviewed signing/compatibility evidence, never live output.
+DOCUMENTED_PLAY_SIGNER = (
+    "03:5D:F3:7B:31:C5:99:D3:22:1A:AB:FD:A7:D9:E3:CD:FE:65:75:2B:D6:E6:0E:70:C6:40:78:0C:51:DD:90:8F"
 )
 USER_AGENT = "ChummerAndroidAppLinksPostdeploy/1.0"
 REQUEST_TIMEOUT_SECONDS = 20
@@ -51,6 +52,7 @@ class AppLinksProbeResult:
     payload_sha256: str
     association_file_matches: bool
     device_verification_evaluated: bool
+    deployment_authority_evaluated: bool
 
 
 class NoRedirectHandler(HTTPRedirectHandler):
@@ -85,7 +87,7 @@ def _strict_json_array(raw: bytes, *, label: str) -> list[Any]:
             object_pairs_hook=reject_duplicates,
             parse_constant=reject_non_finite,
         )
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise AppLinksProbeFailure(f"{label}_invalid_json") from exc
     if not isinstance(payload, list):
         raise AppLinksProbeFailure(f"{label}_not_array")
@@ -104,7 +106,11 @@ def _read_tracked_asset_links(path: Path) -> bytes:
         file_status = path.lstat()
         if path.is_symlink() or not stat.S_ISREG(file_status.st_mode):
             raise AppLinksProbeFailure("tracked_assetlinks_not_regular_file")
-        payload = path.read_bytes()
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise AppLinksProbeFailure("tracked_assetlinks_not_regular_file")
+            payload = _read_bounded(stream, label="tracked_assetlinks")
     except AppLinksProbeFailure:
         raise
     except OSError as exc:
@@ -114,11 +120,26 @@ def _read_tracked_asset_links(path: Path) -> bytes:
     return payload
 
 
-def _content_type(headers: Any) -> str:
-    for name, value in headers.items():
-        if name.lower() == "content-type":
-            return str(value).split(";", 1)[0].strip().lower()
-    return ""
+def _single_header(headers: Any, name: str) -> str:
+    values = [str(value) for key, value in headers.items() if key.lower() == name]
+    if len(values) > 1:
+        raise AppLinksProbeFailure("ambiguous_response_headers")
+    return values[0] if values else ""
+
+
+def _validate_documented_association(raw: bytes) -> list[Any]:
+    payload = _strict_json_array(raw, label="tracked_assetlinks")
+    expected = [{
+        "relation": ["delegate_permission/common.handle_all_urls"],
+        "target": {
+            "namespace": "android_app",
+            "package_name": "com.myexternalbrain.chummer",
+            "sha256_cert_fingerprints": [DOCUMENTED_PLAY_SIGNER],
+        },
+    }]
+    if payload != expected:
+        raise AppLinksProbeFailure("expected_association_outside_documented_identity")
+    return payload
 
 
 def _is_cloudflare_1033(status_code: int, payload: bytes) -> bool:
@@ -136,10 +157,12 @@ def _open_without_redirects(request: Request, timeout: int) -> Any:
 
 def probe_android_app_links(
     open_url: Callable[[Request, int], Any] = _open_without_redirects,
-    tracked_path: Path = TRACKED_ASSET_LINKS,
+    tracked_path: Path | None = None,
 ) -> AppLinksProbeResult:
+    if tracked_path is None:
+        raise AppLinksProbeFailure("expected_association_required")
     tracked_bytes = _read_tracked_asset_links(tracked_path)
-    tracked_payload = _strict_json_array(tracked_bytes, label="tracked_assetlinks")
+    tracked_payload = _validate_documented_association(tracked_bytes)
     request = Request(
         ASSET_LINKS_URL,
         headers={
@@ -157,7 +180,8 @@ def probe_android_app_links(
             headers = response.headers
             live_bytes = _read_bounded(response, label="live_assetlinks")
     except HTTPError as exc:
-        error_bytes = _read_bounded(exc, label="live_error_response")
+        with exc:
+            error_bytes = _read_bounded(exc, label="live_error_response")
         if 300 <= exc.code < 400:
             raise AppLinksProbeFailure("redirect_forbidden") from exc
         if _is_cloudflare_1033(exc.code, error_bytes):
@@ -177,9 +201,11 @@ def probe_android_app_links(
     if status_code != 200:
         raise AppLinksProbeFailure(f"unexpected_http_status_{status_code}")
 
-    content_type = _content_type(headers)
+    content_type = _single_header(headers, "content-type").split(";", 1)[0].strip().lower()
     if content_type != "application/json":
         raise AppLinksProbeFailure("content_type_not_application_json")
+    if _single_header(headers, "content-encoding").strip().lower() not in ("", "identity"):
+        raise AppLinksProbeFailure("unexpected_content_encoding")
 
     live_payload = _strict_json_array(live_bytes, label="live_assetlinks")
     if live_payload != tracked_payload:
@@ -197,16 +223,17 @@ def probe_android_app_links(
         payload_sha256=hashlib.sha256(live_bytes).hexdigest(),
         association_file_matches=True,
         device_verification_evaluated=False,
+        deployment_authority_evaluated=False,
     )
 
 
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
-    if arguments:
-        print("usage: probe_android_app_links_postdeploy.py", file=sys.stderr)
+    if len(arguments) != 2 or arguments[0] != "--expected-association":
+        print("usage: probe_android_app_links_postdeploy.py --expected-association FILE", file=sys.stderr)
         return 2
     try:
-        result = probe_android_app_links()
+        result = probe_android_app_links(tracked_path=Path(arguments[1]))
     except AppLinksProbeFailure as exc:
         print(f"Android App Links post-deploy probe failed: {exc}", file=sys.stderr)
         return 1

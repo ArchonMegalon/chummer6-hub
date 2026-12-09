@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import ast
 import argparse
+import base64
+import binascii
 import ctypes
 import hashlib
 import importlib.util
@@ -19,7 +21,9 @@ import tempfile
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, quote_plus, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -170,6 +174,20 @@ DEFAULT_FLAGSHIP_PRODUCT_READINESS_GATE_REFRESH_COMMAND = [
 TELEGRAM_TEXT_DELIVERY_ROOT = ROOT / "_completion" / "telegram_text_delivery"
 REGISTRY_PUBLISHED_ROOT = ROOT / "chummer-hub-registry" / ".codex-studio" / "published"
 REGISTRY_RELEASE_CHANNEL = REGISTRY_PUBLISHED_ROOT / "RELEASE_CHANNEL.generated.json"
+REGISTRY_RELEASE_PROJECTION_POINTER_CONTRACT_NAME = (
+    "chummer.registry.repository-release-projection-pointer/v1"
+)
+REGISTRY_RELEASE_AUTHORITY_CURRENT_PATH = (
+    "/api/v1/registry/release-authority/current"
+)
+REGISTRY_RELEASE_AUTHORITY_CURRENT_URL_ENV = (
+    "CHUMMER_RELEASE_AUTHORITY_CURRENT_URL"
+)
+REGISTRY_BASE_URL_ENV = "CHUMMER_HUB_REGISTRY_BASE_URL"
+MAX_REGISTRY_RELEASE_AUTHORITY_ENVELOPE_BYTES = 16 * 1024 * 1024
+REGISTRY_RELEASE_AUTHORITY_TIMEOUT_SECONDS = 10
+_prepared_release_channel_path: Path | None = None
+_prepared_release_channel_sha256 = ""
 PUBLIC_RELEASE_SNAPSHOT = ROOT / ".codex-studio" / "published" / "PUBLIC_RELEASE_SNAPSHOT.generated.json"
 PUBLIC_RELEASE_SNAPSHOT_READONLY_AUDIT = ROOT / ".codex-studio" / "published" / "PUBLIC_RELEASE_SNAPSHOT_READONLY_AUDIT.generated.json"
 RELEASE_BLOCKERS_JSON = ROOT / "RELEASE_BLOCKERS.generated.json"
@@ -314,6 +332,8 @@ RELEASE_CONTROLLER_ENV_ALLOWLIST = frozenset(
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
         "CHUMMER_ALLOW_UNSIGNED_PUBLIC_RELEASE",
+        REGISTRY_RELEASE_AUTHORITY_CURRENT_URL_ENV,
+        REGISTRY_BASE_URL_ENV,
         "CHUMMER_SKIP_CODEX_HANDOFF_MATERIALIZER",
         "CHUMMER_SKIP_RELEASE_WRAPPER_REFRESH",
         "CHUMMER_SKIP_PUBLIC_GUIDE_VERIFICATION",
@@ -627,6 +647,8 @@ def _is_environment_selected_run_services_root(value: ast.expr) -> bool:
     ):
         return False
     lookup = path_call.args[0]
+    if isinstance(lookup, ast.Name):
+        return lookup.id == "run_services_root_value"
     return (
         isinstance(lookup, ast.Subscript)
         and isinstance(lookup.value, ast.Attribute)
@@ -711,7 +733,13 @@ if sys.flags.isolated != 1:
     raise RuntimeError("NOT RELEASE READY: release launcher requires isolated Python startup")
 
 
-RUN_SERVICES_ROOT = Path(os.environ["CHUMMER_RUN_SERVICES_ROOT"]).resolve()
+run_services_root_value = os.environ.get("CHUMMER_RUN_SERVICES_ROOT", "").strip()
+if not run_services_root_value:
+    raise SystemExit(
+        "NOT RELEASE READY: CHUMMER_RUN_SERVICES_ROOT is required; set it to the exact "
+        "reviewed chummer6-hub/run-services checkout before invoking this launcher"
+    )
+RUN_SERVICES_ROOT = Path(run_services_root_value).resolve()
 MATERIALIZER = RUN_SERVICES_ROOT / "scripts" / "materialize_release_ready_receipt.py"
 TRUSTED_PYTHON = "/usr/bin/python3"
 TRUSTED_PATH = "/usr/bin:/bin"
@@ -764,6 +792,7 @@ def launch() -> None:
         [
             TRUSTED_PYTHON,
             "-I",
+            "-B",
             str(MATERIALIZER),
             "--run-authoritative-controller",
             *sys.argv[1:],
@@ -913,8 +942,8 @@ def _source_binding_validation(
         failures.append("shared release launcher must assign RUN_SERVICES_ROOT exactly once")
     elif not _is_environment_selected_run_services_root(run_services_root):
         failures.append(
-            "shared release launcher RUN_SERVICES_ROOT must exactly resolve "
-            "Path(os.environ['CHUMMER_RUN_SERVICES_ROOT'])"
+            "shared release launcher RUN_SERVICES_ROOT must exactly resolve the "
+            "validated CHUMMER_RUN_SERVICES_ROOT environment value"
         )
     if _protected_name_binding_count(tree, "RUN_SERVICES_ROOT") != 1:
         failures.append(
@@ -1025,14 +1054,16 @@ def _source_binding_validation(
                 )
             expected_argv = (
                 isinstance(argv, ast.List)
-                and len(argv.elts) == 5
+                and len(argv.elts) == 6
                 and _is_name(argv.elts[0], "TRUSTED_PYTHON")
                 and isinstance(argv.elts[1], ast.Constant)
                 and argv.elts[1].value == "-I"
-                and _is_str_of_name(argv.elts[2], "MATERIALIZER")
-                and isinstance(argv.elts[3], ast.Constant)
-                and argv.elts[3].value == "--run-authoritative-controller"
-                and _is_forwarded_argv(argv.elts[4])
+                and isinstance(argv.elts[2], ast.Constant)
+                and argv.elts[2].value == "-B"
+                and _is_str_of_name(argv.elts[3], "MATERIALIZER")
+                and isinstance(argv.elts[4], ast.Constant)
+                and argv.elts[4].value == "--run-authoritative-controller"
+                and _is_forwarded_argv(argv.elts[5])
             )
             if not expected_argv:
                 failures.append(
@@ -1180,7 +1211,7 @@ def canonical_release_gate_specs(
     guide_timeout = int(environment["CHUMMER_RELEASE_READY_GUIDE_GATE_TIMEOUT_SECONDS"])
     public_edge_timeout = int(environment["CHUMMER_PUBLIC_EDGE_TIMEOUT_SECONDS"])
     public_edge_reuse = int(environment["CHUMMER_PUBLIC_EDGE_PLAYWRIGHT_REUSE_MAX_AGE_HOURS"])
-    release_channel_receipt = shlex.quote(str(REGISTRY_RELEASE_CHANNEL))
+    release_channel_receipt = shlex.quote(str(current_release_channel_path()))
     expected_release_channel_receipt_sha256 = shlex.quote(
         environment[EXPECTED_RELEASE_CHANNEL_RECEIPT_SHA256_ENV]
     )
@@ -1230,7 +1261,7 @@ def canonical_release_gate_specs(
         windows_command = (
             f"cd {services} && {python} {services}/scripts/"
             "materialize_windows_installer_visual_audit_intake_request.py "
-            f"--release-channel {REGISTRY_RELEASE_CHANNEL} "
+            f"--release-channel {release_channel_receipt} "
             f"--portal-release-channel {PORTAL_RELEASE_CHANNEL} "
             "--output .codex-studio/published/WINDOWS_INSTALLER_VISUAL_AUDIT_INTAKE_REQUEST.generated.json "
             f"&& {python} {services}/scripts/verify_windows_installer_visual_audit_intake_request.py "
@@ -1926,6 +1957,320 @@ def load_json(path: Path) -> dict[str, object]:
     return parsed
 
 
+def strict_json_object(raw: bytes, *, label: str) -> dict[str, object]:
+    def reject_duplicate_keys(
+        pairs: list[tuple[str, object]],
+    ) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"{label} contains duplicate key {key!r}")
+            result[key] = value
+        return result
+
+    try:
+        payload = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=reject_duplicate_keys,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{label} is not valid UTF-8 JSON") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"{label} must be a JSON object")
+    return payload
+
+
+def release_authority_current_url(
+    environment: dict[str, str] | os._Environ[str] | None = None,
+) -> str:
+    source = os.environ if environment is None else environment
+    explicit = str(
+        source.get(REGISTRY_RELEASE_AUTHORITY_CURRENT_URL_ENV) or ""
+    ).strip()
+    if explicit:
+        candidate = explicit
+    else:
+        base_url = str(source.get(REGISTRY_BASE_URL_ENV) or "").strip()
+        if not base_url:
+            return ""
+        candidate = f"{base_url.rstrip('/')}{REGISTRY_RELEASE_AUTHORITY_CURRENT_PATH}"
+
+    parsed = urlsplit(candidate)
+    try:
+        parsed_port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Registry release authority URL has an invalid port") from exc
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path != REGISTRY_RELEASE_AUTHORITY_CURRENT_PATH
+        or (parsed_port is not None and not 1 <= parsed_port <= 65535)
+    ):
+        raise ValueError(
+            "Registry release authority URL must be the clean canonical current endpoint"
+        )
+    if parsed.scheme == "http" and parsed.hostname not in {
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    }:
+        raise ValueError(
+            "Plain HTTP Registry release authority is allowed only on loopback"
+        )
+    return candidate
+
+
+def decode_release_authority_json_field(
+    envelope: dict[str, object],
+    field: str,
+) -> tuple[bytes, dict[str, object]]:
+    encoded = envelope.get(field)
+    if not isinstance(encoded, str) or not encoded:
+        raise ValueError(f"Registry release authority envelope field {field} is missing")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError(
+            f"Registry release authority envelope field {field} is not strict base64"
+        ) from exc
+    return raw, strict_json_object(raw, label=field)
+
+
+class RegistryAuthorityRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("Registry release authority endpoint returned a redirect")
+
+
+def fetch_registry_release_authority(url: str) -> dict[str, object]:
+    request = Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+            "User-Agent": "chummer-release-controller/1",
+        },
+        method="GET",
+    )
+    try:
+        with build_opener(RegistryAuthorityRedirectHandler()).open(
+            request,
+            timeout=REGISTRY_RELEASE_AUTHORITY_TIMEOUT_SECONDS,
+        ) as response:
+            status = int(getattr(response, "status", 200))
+            if status != 200:
+                raise ValueError(
+                    f"Registry release authority endpoint returned HTTP {status}"
+                )
+            raw = response.read(MAX_REGISTRY_RELEASE_AUTHORITY_ENVELOPE_BYTES + 1)
+    except (HTTPError, URLError, OSError) as exc:
+        raise ValueError(
+            "Registry release authority endpoint could not be read: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+    if len(raw) > MAX_REGISTRY_RELEASE_AUTHORITY_ENVELOPE_BYTES:
+        raise ValueError("Registry release authority envelope exceeds size limit")
+    return strict_json_object(raw, label="Registry release authority envelope")
+
+
+def validated_registry_release_manifest(
+    envelope: dict[str, object],
+) -> tuple[bytes, dict[str, object]]:
+    if set(envelope) != {
+        "current",
+        "snapshot",
+        "snapshotBytes",
+        "manifestBytes",
+        "releaseDecisionBytes",
+    }:
+        raise ValueError(
+            "Registry release authority envelope fields do not match the v2 contract"
+        )
+    current = envelope.get("current")
+    snapshot = envelope.get("snapshot")
+    if not isinstance(current, dict) or not isinstance(snapshot, dict):
+        raise ValueError("Registry release authority current/snapshot objects are missing")
+    if set(current) != {
+        "releaseVersion",
+        "snapshotSha256",
+        "decisionSha256",
+        "status",
+    }:
+        raise ValueError("Registry CURRENT pointer fields do not match the contract")
+
+    snapshot_raw, snapshot_from_bytes = decode_release_authority_json_field(
+        envelope,
+        "snapshotBytes",
+    )
+    manifest_raw, manifest = decode_release_authority_json_field(
+        envelope,
+        "manifestBytes",
+    )
+    decision_raw, _decision = decode_release_authority_json_field(
+        envelope,
+        "releaseDecisionBytes",
+    )
+    if snapshot_from_bytes != snapshot:
+        raise ValueError("Registry snapshotBytes do not match the parsed snapshot")
+
+    snapshot_sha256 = hashlib.sha256(snapshot_raw).hexdigest()
+    manifest_sha256 = hashlib.sha256(manifest_raw).hexdigest()
+    decision_sha256 = hashlib.sha256(decision_raw).hexdigest()
+    if current.get("snapshotSha256") != snapshot_sha256:
+        raise ValueError("Registry CURRENT snapshot digest does not match snapshotBytes")
+    if snapshot.get("manifestSha256") != manifest_sha256:
+        raise ValueError("Registry snapshot manifest digest does not match manifestBytes")
+    if current.get("decisionSha256") != decision_sha256:
+        raise ValueError("Registry CURRENT decision digest does not match decision bytes")
+    if snapshot.get("releaseDecisionSha256") != decision_sha256:
+        raise ValueError("Registry snapshot decision digest does not match decision bytes")
+    if current.get("releaseVersion") != snapshot.get("releaseVersion"):
+        raise ValueError("Registry CURRENT releaseVersion does not match snapshot")
+    if current.get("status") != snapshot.get("releaseDecisionStatus"):
+        raise ValueError("Registry CURRENT status does not match snapshot decision status")
+    if snapshot.get("authorityContract") != "chummer.release-authority-snapshot/v2":
+        raise ValueError("Registry snapshot authority contract is not v2")
+    if (
+        str(manifest.get("version") or manifest.get("releaseVersion") or "")
+        != snapshot.get("releaseVersion")
+    ):
+        raise ValueError("Registry manifest version does not match snapshot")
+    if (
+        str(manifest.get("channelId") or manifest.get("channel") or "")
+        != snapshot.get("channel")
+    ):
+        raise ValueError("Registry manifest channel does not match snapshot")
+    if manifest.get("status") != snapshot.get("status"):
+        raise ValueError("Registry manifest status does not match snapshot")
+    return manifest_raw, manifest
+
+
+def materialize_release_authority_manifest(manifest_bytes: bytes) -> Path:
+    digest = hashlib.sha256(manifest_bytes).hexdigest()
+    generation_root = (
+        RUN_SERVICES_ROOT
+        / ".state"
+        / "release-controller-authority"
+        / digest
+    )
+    generation_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    absolute_nonsymlink_path(generation_root, require_directory=True)
+    target = generation_root / "RELEASE_CHANNEL.generated.json"
+    existing, existing_error = read_stable_regular_file_bytes(target)
+    if existing_error is None and existing == manifest_bytes:
+        return target
+    if existing_error not in {None, "missing"}:
+        raise ValueError(
+            "materialized release authority manifest is " + existing_error
+        )
+    with tempfile.NamedTemporaryFile(
+        mode="wb",
+        dir=generation_root,
+        prefix=".RELEASE_CHANNEL.",
+        suffix=".tmp",
+        delete=False,
+    ) as handle:
+        temp_path = Path(handle.name)
+        handle.write(manifest_bytes)
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        temp_path.chmod(0o600)
+        os.replace(temp_path, target)
+        directory_descriptor = os.open(
+            generation_root,
+            os.O_RDONLY
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_DIRECTORY", 0),
+        )
+        try:
+            os.fsync(directory_descriptor)
+        finally:
+            os.close(directory_descriptor)
+    finally:
+        try:
+            temp_path.unlink()
+        except FileNotFoundError:
+            pass
+    return target
+
+
+def prepare_current_release_channel(
+    environment: dict[str, str] | os._Environ[str] | None = None,
+    *,
+    force_refresh: bool = False,
+) -> tuple[Path, bytes, dict[str, object]]:
+    global _prepared_release_channel_path, _prepared_release_channel_sha256
+
+    if _prepared_release_channel_path is not None and not force_refresh:
+        prepared_bytes, prepared_error = read_stable_regular_file_bytes(
+            _prepared_release_channel_path
+        )
+        if prepared_error is not None or prepared_bytes is None:
+            raise ValueError(
+                "prepared release authority manifest is "
+                + (prepared_error or "unreadable")
+            )
+        if hashlib.sha256(prepared_bytes).hexdigest() != _prepared_release_channel_sha256:
+            raise ValueError(
+                "prepared release authority manifest does not match current truth: "
+                "digest drifted"
+            )
+        return (
+            _prepared_release_channel_path,
+            prepared_bytes,
+            strict_json_object(
+                prepared_bytes,
+                label="prepared release authority manifest",
+            ),
+        )
+
+    repository_path = REGISTRY_PUBLISHED_ROOT / "RELEASE_CHANNEL.generated.json"
+    repository_bytes, repository_error = read_stable_regular_file_bytes(
+        repository_path
+    )
+    if repository_error is not None or repository_bytes is None:
+        raise ValueError(
+            "release controller current release channel is "
+            + (repository_error or "unreadable")
+        )
+    repository_payload = strict_json_object(
+        repository_bytes,
+        label="repository release channel projection",
+    )
+    if (
+        repository_payload.get("contractName")
+        == REGISTRY_RELEASE_PROJECTION_POINTER_CONTRACT_NAME
+    ):
+        authority_url = release_authority_current_url(environment)
+        if not authority_url:
+            raise ValueError(
+                "repository release channel is a non-authoritative pointer and "
+                "the runtime Registry release authority URL is not configured"
+            )
+        manifest_bytes, manifest = validated_registry_release_manifest(
+            fetch_registry_release_authority(authority_url)
+        )
+        manifest_path = materialize_release_authority_manifest(manifest_bytes)
+    else:
+        manifest_bytes = repository_bytes
+        manifest = repository_payload
+        manifest_path = repository_path
+
+    _prepared_release_channel_path = manifest_path
+    _prepared_release_channel_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+    return manifest_path, manifest_bytes, manifest
+
+
+def current_release_channel_path() -> Path:
+    return _prepared_release_channel_path or (
+        REGISTRY_PUBLISHED_ROOT / "RELEASE_CHANNEL.generated.json"
+    )
+
+
 def supply_chain_receipt_validation_failures(
     payload: dict[str, object],
     *,
@@ -1984,7 +2329,7 @@ def direct_receipt_semantic_validation_failures(
         failures = public_edge_observability_release_blocking_reasons(
             payload,
             receipt_path=receipt_path,
-            release_channel_path=REGISTRY_RELEASE_CHANNEL,
+            release_channel_path=current_release_channel_path(),
             now=observed_at,
         )
     elif gate_name == "verify_windows_installer_visual_audit_intake_request":
@@ -1994,7 +2339,7 @@ def direct_receipt_semantic_validation_failures(
     elif gate_name == "verify_public_edge_postdeploy_gate":
         failures = public_edge_postdeploy_release_blocking_reasons(
             payload,
-            release_channel_path=REGISTRY_RELEASE_CHANNEL,
+            release_channel_path=current_release_channel_path(),
             expected_current_release_channel_sha256=(
                 expected_current_release_channel_sha256
             ),
@@ -3603,7 +3948,7 @@ def public_edge_postdeploy_release_blocking_reasons(
     release_channel_path = (
         release_channel_path
         if release_channel_path is not None
-        else REGISTRY_RELEASE_CHANNEL
+        else current_release_channel_path()
     )
     payload = normalize_public_edge_postdeploy_payload(payload)
     reasons = receipt_failure_reasons(payload, "public_edge_postdeploy_gate receipt is not pass")
@@ -4394,17 +4739,9 @@ def authoritative_controller_environment(
             "release controller launcher authority identity is empty"
         )
 
-    release_channel_bytes, release_channel_error = (
-        read_stable_regular_file_bytes(REGISTRY_RELEASE_CHANNEL)
+    _release_channel_path, release_channel_bytes, _release_channel_payload = (
+        prepare_current_release_channel(ambient, force_refresh=True)
     )
-    if (
-        release_channel_error is not None
-        or release_channel_bytes is None
-    ):
-        raise ValueError(
-            "release controller current release channel is "
-            + (release_channel_error or "unreadable")
-        )
     release_channel_sha256 = hashlib.sha256(
         release_channel_bytes
     ).hexdigest()
@@ -5664,16 +6001,7 @@ def current_release_verifier_replay_binding(
     selected_gates = tuple(gate_names or REQUIRED_RELEASE_VERIFIER_GATES)
     if selected_gates != REQUIRED_RELEASE_VERIFIER_GATES:
         raise ValueError("release verifier gate plan does not match the canonical ordered matrix")
-    release_channel_path = REGISTRY_PUBLISHED_ROOT / "RELEASE_CHANNEL.generated.json"
-    manifest_bytes, manifest_error = read_stable_regular_file_bytes(release_channel_path)
-    if manifest_error is not None or manifest_bytes is None:
-        raise ValueError(f"current release channel is {manifest_error or 'unreadable'}")
-    try:
-        manifest = json.loads(manifest_bytes)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError("current release channel is invalid JSON") from exc
-    if not isinstance(manifest, dict):
-        raise ValueError("current release channel is not a JSON object")
+    _release_channel_path, manifest_bytes, manifest = prepare_current_release_channel()
 
     version = str(manifest.get("releaseVersion") or manifest.get("version") or "").strip()
     channel = str(manifest.get("channel") or manifest.get("channelId") or "").strip()
