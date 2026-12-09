@@ -1562,6 +1562,213 @@ def test_candidate_build_rejects_external_source_drift_during_build(
     assert not runner.candidate_build_info_path.exists()
 
 
+def test_tool_image_build_only_dispatches_one_build_and_writes_private_receipt(
+    tmp_path: Path,
+) -> None:
+    module = load_module()
+    canonical_tool = "sha256:" + "d" * 64
+
+    class Harness(module.GovernedCutoverRunner):
+        def _validate_source(self):
+            return None
+
+        def _write_build_override(self):
+            module.write_private_json(self.build_override, {})
+
+        def _validate_rendered_tool_build_only(self):
+            return None
+
+        def _require_candidate_tags_absent(self):
+            return None
+
+        def _capture_build_source_provenance(self):
+            return {
+                "run-services-source": {"head": self.inputs.expected_head},
+                "hub-registry": {
+                    "head": self.inputs.expected_hub_registry_head,
+                },
+                "design-product": {
+                    "head": self.inputs.expected_design_product_head,
+                },
+                "fleet-media-factory-contracts": {
+                    "head": self.inputs.expected_fleet_media_factory_head,
+                },
+                "synthetic-build-context": {
+                    "dockerignoreSha256": "f" * 64,
+                },
+                "build-dependency-contract": {
+                    "dockerfileSha256": "e" * 64,
+                },
+            }
+
+        def _final_bind_tool_build_inputs(self):
+            return None
+
+        def _resolve_image(self, tag, *, allow_absent=False):
+            if tag == self.tool_build_only_tag:
+                return TOOL_IMAGE
+            if tag == module.TOOL_CANONICAL_TAG:
+                return canonical_tool
+            if tag == module.PORTAL_CANONICAL_TAG:
+                return IMAGE
+            if tag == self.portal_tag and allow_absent:
+                return ""
+            raise AssertionError(f"unexpected image resolution: {tag}")
+
+    def callback(arguments, _timeout, _check):
+        assert arguments[-4:] == [
+            "--profile",
+            "install-linking-postgres-admin",
+            "build",
+            "chummer-install-linking-postgres-admin",
+        ]
+        return module.CommandResult(0, b"", b"")
+
+    commands = FakeCommands(callback)
+    base = make_runner(module, tmp_path, commands)
+    synthetic = tmp_path / "synthetic"
+    synthetic.mkdir()
+    synthetic.chmod(0o700)
+    runner = Harness(
+        replace(base.inputs, synthetic_workspace_root=synthetic),
+        command_runner=commands,
+    )
+    output = tmp_path / (
+        "INSTALL_LINKING_POSTGRES_TOOL_IMAGE_BUILD.cutover-test.json"
+    )
+
+    result = runner.run_tool_image_build_only(output=output)
+
+    assert result == output
+    assert len(commands.calls) == 1
+    assert output.stat().st_mode & 0o777 == 0o600
+    receipt = json.loads(output.read_text(encoding="utf-8"))
+    assert receipt["contractName"] == module.TOOL_IMAGE_BUILD_ONLY_CONTRACT
+    assert receipt["imageId"] == TOOL_IMAGE
+    assert receipt["imageTag"].startswith(
+        "chummer-install-linking-postgres-tool:build-only-"
+    )
+    assert receipt["buildTarget"] == "install-linking-postgres-tool-final"
+    assert receipt["buildOnly"] is True
+    assert receipt["operatorJobCount"] == 0
+    assert receipt["portalImageBuilt"] is False
+    assert receipt["sourceContentManifestContract"] == module.SOURCE_CONTENT_MANIFEST_CONTRACT
+    assert receipt["sourceRepositoryCount"] == 4
+    for field in (
+        "cloudflareMutationAuthorized",
+        "credentialGenerationAuthorized",
+        "databaseMutationAuthorized",
+        "deploymentAuthorized",
+        "networkMutationAuthorized",
+        "volumeMutationAuthorized",
+    ):
+        assert receipt[field] is False
+
+
+def test_tool_image_build_only_has_no_operator_or_deployment_call_path() -> None:
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    runner_class = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef)
+        and node.name == "GovernedCutoverRunner"
+    )
+    method = next(
+        node
+        for node in runner_class.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "run_tool_image_build_only"
+    )
+    called_attributes = {
+        node.func.attr
+        for node in ast.walk(method)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+    }
+    assert called_attributes.isdisjoint(
+        {
+            "_acquire_lease",
+            "_final_bind_compose_inputs",
+            "_materialize",
+            "_run_job",
+            "_validate_rendered_compose",
+            "run_postquiesce_reproof",
+            "verify_source_replay",
+        }
+    )
+    source = ast.get_source_segment(
+        SCRIPT.read_text(encoding="utf-8"),
+        method,
+    )
+    assert source is not None
+    for forbidden in (
+        "docker volume",
+        "compose up",
+        "compose run",
+        "postgresql://",
+    ):
+        assert forbidden not in source.lower()
+
+
+@pytest.mark.parametrize("drift", (None, "core-runtime-bundle", "hub-package-feed-input"))
+def test_tool_image_build_only_binds_current_package_contexts(
+    tmp_path: Path, drift: str | None
+) -> None:
+    module = load_module()
+    payload, _, _ = reviewed_rendered_compose(module)
+    commands = FakeCommands(
+        lambda *_args: module.CommandResult(0, json.dumps(payload).encode(), b"")
+    )
+    runner = make_runner(module, tmp_path, commands)
+    runner.tool_tag = runner.tool_build_only_tag
+    contexts = {
+        "core-runtime-bundle": str(module.core_runtime_bundle_root(runner.inputs)),
+        "design-product": str(runner.inputs.design_product_root),
+        "fleet-media-factory-contracts": str(
+            runner.inputs.fleet_media_factory_root / "src" / "Chummer.Media.Contracts"
+        ),
+        "hub-registry-source": str(runner.inputs.hub_registry_root),
+        "hub-package-feed-input": str(module.hub_package_feed_root(runner.inputs)),
+        "run-services-source": str(runner.inputs.source_root),
+    }
+    for service_name in module.PUBLIC_EDGE_BUILD_SERVICE_TARGETS:
+        service = payload["services"][service_name]
+        service["image"] = runner.portal_tag if service_name == "chummer-portal" else runner.tool_tag
+        service["build"]["context"] = str(runner.inputs.build_context_root)
+        service["build"]["dockerfile"] = str(runner.inputs.source_root / "Chummer.Run.Api/Dockerfile")
+        service["build"]["additional_contexts"] = dict(contexts)
+    if drift:
+        payload["services"]["chummer-install-linking-postgres-admin"]["build"]["additional_contexts"][drift] = "/unreviewed/package"
+        with pytest.raises(module.CutoverError, match="build authority drifted"):
+            runner._validate_rendered_tool_build_only()
+    else:
+        runner._validate_rendered_tool_build_only()
+    assert len(commands.calls) == 1
+    assert commands.calls[0][0][-3:] == ["config", "--format", "json"]
+
+
+@pytest.mark.parametrize("invalid_output", ("existing", "wrong-name", "outside-root"))
+def test_tool_image_build_only_rejects_output_before_dispatch(
+    tmp_path: Path, invalid_output: str
+) -> None:
+    module = load_module()
+    commands = FakeCommands(lambda *_args: pytest.fail("rejected input dispatched a command"))
+    runner = make_runner(module, tmp_path, commands)
+    runner.inputs = replace(runner.inputs, synthetic_workspace_root=tmp_path)
+    output = tmp_path / "INSTALL_LINKING_POSTGRES_TOOL_IMAGE_BUILD.cutover-test.json"
+    if invalid_output == "existing":
+        output.write_text("existing evidence\n", encoding="utf-8")
+    elif invalid_output == "wrong-name":
+        output = tmp_path / "deployment.json"
+    else:
+        output = tmp_path / "nested" / output.name
+    with pytest.raises(module.CutoverError, match="output or synthetic source authority"):
+        runner.run_tool_image_build_only(output=output)
+    assert not commands.calls
+    if invalid_output == "existing":
+        assert output.read_text(encoding="utf-8") == "existing evidence\n"
+
+
 def test_untracked_ignored_file_in_unfiltered_additional_context_is_rejected(
     tmp_path: Path,
 ) -> None:
