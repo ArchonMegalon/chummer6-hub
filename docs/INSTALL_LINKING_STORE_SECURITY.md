@@ -63,6 +63,13 @@ Configure host paths, not secret contents:
   returning the public edge to service.
 - Prepare/validate and import use the separate `install-linking-postgres-tool-final` image target.
   The long-running public API image does not contain the migration/import executable.
+- `--build-tool-image-only` builds only the InstallLinking operator tool from the
+  exact sealed synthetic source graph, including the existing pinned Core runtime
+  bundle and Hub package feed. It writes a fresh private
+  `INSTALL_LINKING_POSTGRES_TOOL_IMAGE_BUILD.<cutover-id>.json` receipt and a unique
+  `build-only-*` image tag. It does not start containers, acquire the mutation lease,
+  run database jobs, or authorize deployment. Existing source-manifest and
+  release-shelf symlink restrictions apply unchanged.
 - Snapshot, envelope, digest, and compare-exchange request byte buffers are cleared after each
   persistence attempt. Some framework-owned managed strings (including Data Protection internals)
   cannot be deterministically cleared before garbage collection, so the portal and both operator
