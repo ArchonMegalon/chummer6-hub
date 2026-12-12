@@ -116,7 +116,7 @@ public sealed class AvatarRuleAuthorityClient(
             {
                 throw new AvatarRuleAuthorityException("avatar-rule-answer-invalid:" + string.Join(',', failures));
             }
-            return answer;
+            return AvatarRuleAnswerValidator.WithStatusOwnedDiagnostics(answer, request);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -460,6 +460,72 @@ public static class AvatarRuleAnswerValidator
             reason ?? (IsGerman(expected.Locale)
                 ? "Chummer Core ist für diese Regelabfrage derzeit nicht verfügbar."
                 : "Chummer Core is currently unavailable for this rule question."));
+
+    internal static AvatarRuleAnswerEnvelope WithStatusOwnedDiagnostics(
+        AvatarRuleAnswerEnvelope validatedAnswer,
+        AvatarRuleAuthorityRequest expected)
+    {
+        if (validatedAnswer.Status == AvatarGatewayStatuses.Resolved) return validatedAnswer;
+
+        // Call only after validating the original immutable envelope and digest.
+        // An unsuccessful status cannot substantiate free-text character claims,
+        // even when applicability is false and the calculation trace is empty.
+        // Keep validated diagnostic sources/navigation, but own all answer prose.
+        AvatarRuleAnswerEnvelope diagnostic = SafeFailure(expected, validatedAnswer.Status);
+        AvatarRuleAnswerEnvelope presented = validatedAnswer with
+        {
+            SpokenAnswer = diagnostic.SpokenAnswer,
+            ShortAnswer = diagnostic.ShortAnswer,
+            UncertaintyReason = diagnostic.UncertaintyReason,
+            Assumptions = Array.AsReadOnly(Array.Empty<string>())
+        };
+        return presented with { AnswerDigest = AvatarRuleAnswerDigest.Compute(presented) };
+    }
+
+    public static AvatarRuleAnswerEnvelope SafeFailure(
+        AvatarRuleAuthorityRequest expected,
+        string status)
+        => status switch
+        {
+            AvatarGatewayStatuses.Unresolved => SafeFailure(
+                expected, status,
+                IsGerman(expected.Locale)
+                    ? "Ich kann diese Regelfrage mit dem aktuellen Kontext nicht klären. Öffne bitte die Regelquelle oder den Arbeitsbereich, um den Kontext zu prüfen."
+                    : "I cannot resolve this rule question with the current context. Open the rule source or workbench to review the context.",
+                IsGerman(expected.Locale)
+                    ? "Regelantwort ungeklärt."
+                    : "Rule answer unresolved.",
+                "rule-answer-unresolved"),
+            AvatarGatewayStatuses.Forbidden => SafeFailure(
+                expected, status,
+                IsGerman(expected.Locale)
+                    ? "Dieser Rook-Kontext ist nicht für charakterbezogene Regelfragen freigegeben."
+                    : "This Rook context is not authorized for character-bound rule questions.",
+                IsGerman(expected.Locale)
+                    ? "Regelabfrage nicht freigegeben."
+                    : "Rule question is not authorized.",
+                "required-read-scopes-missing"),
+            AvatarGatewayStatuses.Conflict => SafeFailure(
+                expected, status,
+                IsGerman(expected.Locale)
+                    ? "Der Charakter wurde seit Beginn dieser Analyse verändert. Bitte lade den aktuellen Kontext neu."
+                    : "The character changed after this analysis began. Reload the current context.",
+                IsGerman(expected.Locale)
+                    ? "Charakterkontext hat sich geändert."
+                    : "The character context changed.",
+                "chummer-core-rule-authority-conflict"),
+            AvatarGatewayStatuses.Stale => SafeFailure(
+                expected, status,
+                IsGerman(expected.Locale)
+                    ? "Dieser Charakterkontext ist abgelaufen. Bitte öffne Rook erneut aus Chummer."
+                    : "This character context expired. Open Rook again from Chummer.",
+                IsGerman(expected.Locale)
+                    ? "Charakterkontext ist abgelaufen."
+                    : "The character context expired.",
+                "chummer-core-rule-authority-stale"),
+            AvatarGatewayStatuses.Unavailable => SafeUnavailable(expected),
+            _ => throw new ArgumentOutOfRangeException(nameof(status))
+        };
 
     public static AvatarRuleAnswerEnvelope SafeFailure(
         AvatarRuleAuthorityRequest expected,

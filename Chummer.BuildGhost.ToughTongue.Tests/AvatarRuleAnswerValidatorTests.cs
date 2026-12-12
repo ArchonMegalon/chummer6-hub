@@ -241,16 +241,10 @@ public sealed class AvatarRuleAnswerValidatorTests
                 Page = null,
                 LocalSourceRoute = "chummer://sources/sr5-core"
             };
-            answer = answer with
+            answer = AvatarRuleAnswerValidator.SafeFailure(request, status) with
             {
-                Status = status,
-                SpokenAnswer = "The applicable rule is not established.",
-                ShortAnswer = "Rule answer unresolved.",
-                AppliesToCurrentCharacter = false,
-                CalculationSteps = [],
                 SourceAnchors = [diagnostic],
-                AllowedActions = [answer.AllowedActions[0] with { Route = diagnostic.LocalSourceRoute }],
-                UncertaintyReason = "No page-backed source is available."
+                AllowedActions = [answer.AllowedActions[0] with { Route = diagnostic.LocalSourceRoute }]
             };
         }
         answer = answer with { AnswerDigest = AvatarRuleAnswerDigest.Compute(answer) };
@@ -267,6 +261,71 @@ public sealed class AvatarRuleAnswerValidatorTests
         AssertImmutable(result.AllowedActions);
         foreach (AvatarCalculationStep step in result.CalculationSteps) AssertImmutable(step.SourceAnchorIds);
         Assert.AreEqual(result.AnswerDigest, AvatarRuleAnswerDigest.Compute(result));
+    }
+
+    [TestMethod]
+    [DataRow(AvatarGatewayStatuses.Unresolved)]
+    [DataRow(AvatarGatewayStatuses.Forbidden)]
+    [DataRow(AvatarGatewayStatuses.Unavailable)]
+    [DataRow(AvatarGatewayStatuses.Stale)]
+    [DataRow(AvatarGatewayStatuses.Conflict)]
+    [DataRow(AvatarGatewayStatuses.Resolved)]
+    public async Task Authority_client_presents_only_status_owned_diagnostics_for_unsuccessful_answers(string status)
+    {
+        foreach (string locale in new[] { "de-AT", "en-US" })
+        {
+            AvatarRuleAuthorityRequest request = Request() with { Locale = locale };
+            request = request with { RequestDigest = AvatarRuleAuthorityRequestDigest.Compute(request) };
+            AvatarRuleAnswerEnvelope answer = ValidAnswer(request);
+            if (status != AvatarGatewayStatuses.Resolved)
+            {
+                // Ordinary, correctly bound JSON: only the prose contradicts the
+                // unsuccessful status; the existing terminal checks all pass.
+                answer = answer with
+                {
+                    Status = status,
+                    SpokenAnswer = "Your recoil compensation is three points. Reload the current context.",
+                    ShortAnswer = "Your recoil compensation is 3.",
+                    Assumptions = ["Your equipment adds two points of recoil compensation."],
+                    UncertaintyReason = "Your base compensation is one point.",
+                    AppliesToCurrentCharacter = false,
+                    CalculationSteps = [],
+                    SourceAnchors = status == AvatarGatewayStatuses.Unresolved ? answer.SourceAnchors : [],
+                    AllowedActions = status == AvatarGatewayStatuses.Unresolved ? answer.AllowedActions : []
+                };
+            }
+            answer = answer with { AnswerDigest = AvatarRuleAnswerDigest.Compute(answer) };
+            Assert.IsEmpty(AvatarRuleAnswerValidator.Validate(answer, request));
+            using HttpClient http = new(new StaticResponseHandler(JsonSerializer.Serialize(answer), "application/json"));
+            AvatarRuleAuthorityClient client = new(http, AuthorityConfiguration());
+
+            AvatarRuleAnswerEnvelope result = await client.ResolveAsync(request, CancellationToken.None);
+
+            Assert.AreEqual(status, result.Status);
+            if (status == AvatarGatewayStatuses.Resolved)
+            {
+                Assert.AreEqual(JsonSerializer.Serialize(answer), JsonSerializer.Serialize(result));
+            }
+            else
+            {
+                AvatarRuleAnswerEnvelope diagnostic = AvatarRuleAnswerValidator.SafeFailure(request, status);
+                Assert.AreEqual(diagnostic.SpokenAnswer, result.SpokenAnswer);
+                Assert.AreEqual(diagnostic.ShortAnswer, result.ShortAnswer);
+                Assert.AreEqual(diagnostic.UncertaintyReason, result.UncertaintyReason);
+                Assert.IsEmpty(result.Assumptions);
+                Assert.IsEmpty(result.CalculationSteps);
+                Assert.IsFalse(result.AppliesToCurrentCharacter);
+                Assert.AreNotEqual(answer.AnswerDigest, result.AnswerDigest);
+                CollectionAssert.AreEqual(answer.SourceAnchors.ToArray(), result.SourceAnchors.ToArray());
+                CollectionAssert.AreEqual(answer.AllowedActions.ToArray(), result.AllowedActions.ToArray());
+            }
+            Assert.IsEmpty(AvatarRuleAnswerValidator.Validate(result, request));
+            Assert.AreEqual(result.AnswerDigest, AvatarRuleAnswerDigest.Compute(result));
+            AssertImmutable(result.Assumptions);
+            AssertImmutable(result.SourceAnchors);
+            AssertImmutable(result.AllowedActions);
+            AssertImmutable(result.CalculationSteps);
+        }
     }
 
     private static void AssertImmutable<T>(IReadOnlyList<T> values)
