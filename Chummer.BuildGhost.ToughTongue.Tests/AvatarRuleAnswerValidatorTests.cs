@@ -198,6 +198,73 @@ public sealed class AvatarRuleAnswerValidatorTests
     }
 
     [TestMethod]
+    [DataRow(AvatarGatewayStatuses.Forbidden)]
+    [DataRow(AvatarGatewayStatuses.Unavailable)]
+    [DataRow(AvatarGatewayStatuses.Stale)]
+    [DataRow(AvatarGatewayStatuses.Conflict)]
+    public void Terminal_answers_reject_each_contradictory_field_even_with_a_valid_digest(string status)
+    {
+        AvatarRuleAuthorityRequest request = Request();
+        AvatarRuleAnswerEnvelope grounded = ValidAnswer(request);
+        AvatarRuleAnswerEnvelope terminal = AvatarRuleAnswerValidator.SafeFailure(
+            request, status, "The rule answer cannot be used.", "Rule answer unavailable.", "Fixture failure.");
+        (AvatarRuleAnswerEnvelope Answer, string[] Failures)[] cases =
+        [
+            (terminal with { AppliesToCurrentCharacter = true }, ["terminal-character-applicability-forbidden"]),
+            (terminal with { SourceAnchors = grounded.SourceAnchors }, ["terminal-source-anchors-forbidden"]),
+            (terminal with
+            {
+                CalculationSteps = grounded.CalculationSteps,
+                SourceAnchors = grounded.SourceAnchors
+            }, ["terminal-calculation-steps-forbidden", "terminal-source-anchors-forbidden"]),
+            (terminal with
+            {
+                AllowedActions = [new AvatarAllowedAction(
+                    "open-workbench", AvatarGatewayActionTypes.OpenWorkbenchRoute,
+                    "chummer://workspace/workspace-1/build-ghost/workbench", false)]
+            }, ["terminal-actions-forbidden"]),
+            (terminal with
+            {
+                SourceAnchors = grounded.SourceAnchors,
+                AllowedActions = grounded.AllowedActions
+            }, ["terminal-source-anchors-forbidden", "terminal-actions-forbidden"])
+        ];
+
+        Assert.IsEmpty(AvatarRuleAnswerValidator.Validate(terminal, request));
+        foreach ((AvatarRuleAnswerEnvelope candidate, string[] expectedFailures) in cases)
+        {
+            AvatarRuleAnswerEnvelope signed = candidate with { AnswerDigest = AvatarRuleAnswerDigest.Compute(candidate) };
+            CollectionAssert.AreEquivalent(expectedFailures, AvatarRuleAnswerValidator.Validate(signed, request).ToArray());
+        }
+    }
+
+    [TestMethod]
+    [DataRow(AvatarGatewayStatuses.Forbidden)]
+    [DataRow(AvatarGatewayStatuses.Unavailable)]
+    [DataRow(AvatarGatewayStatuses.Stale)]
+    [DataRow(AvatarGatewayStatuses.Conflict)]
+    public async Task Authority_client_rejects_contradictory_terminal_json(string status)
+    {
+        AvatarRuleAuthorityRequest request = Request();
+        AvatarRuleAnswerEnvelope contradictory = ValidAnswer(request) with
+        {
+            Status = status,
+            UncertaintyReason = "Fixture terminal failure."
+        };
+        contradictory = contradictory with { AnswerDigest = AvatarRuleAnswerDigest.Compute(contradictory) };
+
+        // StaticResponseHandler supplies JSON locally; no HTTP leaves this test.
+        AvatarRuleAuthorityException exception = await InvokeInvalidResponse(
+            request, JsonSerializer.Serialize(contradictory), "application/json");
+
+        StringAssert.StartsWith(exception.Reason, "avatar-rule-answer-invalid:");
+        StringAssert.Contains(exception.Reason, "terminal-character-applicability-forbidden");
+        StringAssert.Contains(exception.Reason, "terminal-calculation-steps-forbidden");
+        StringAssert.Contains(exception.Reason, "terminal-source-anchors-forbidden");
+        StringAssert.Contains(exception.Reason, "terminal-actions-forbidden");
+    }
+
+    [TestMethod]
     public void Open_source_action_must_reference_an_exact_current_anchor()
     {
         AvatarRuleAuthorityRequest request = Request();

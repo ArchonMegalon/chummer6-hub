@@ -1,5 +1,7 @@
+using Chummer.Run.AI.Controllers;
 using Chummer.Run.AI.Services.Avatar;
 using Chummer.Run.Contracts.Avatar;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Chummer.BuildGhost.ToughTongue.Tests;
@@ -345,6 +347,112 @@ public sealed class AvatarGatewayServiceTests
         Assert.IsEmpty(result.Value!.CalculationSteps);
         Assert.IsEmpty(result.Value.SourceAnchors);
         Assert.IsEmpty(result.Value.AllowedActions);
+        Assert.AreEqual(1, authority.Calls);
+    }
+
+    [TestMethod]
+    [DataRow(AvatarGatewayStatuses.Forbidden)]
+    [DataRow(AvatarGatewayStatuses.Unavailable)]
+    [DataRow(AvatarGatewayStatuses.Stale)]
+    [DataRow(AvatarGatewayStatuses.Conflict)]
+    public async Task Contradictory_terminal_answer_reaches_the_controller_and_replay_only_as_safe_fallback(string status)
+    {
+        ManualTimeProvider time = new(new DateTimeOffset(2026, 8, 25, 6, 0, 0, TimeSpan.Zero));
+        FakeAuthority authority = new()
+        {
+            MutateAnswer = answer =>
+            {
+                AvatarRuleAnswerEnvelope contradictory = answer with
+                {
+                    Status = status,
+                    UncertaintyReason = "Fixture terminal failure.",
+                    AllowedActions =
+                    [
+                        .. answer.AllowedActions,
+                        new AvatarAllowedAction("open-workbench", AvatarGatewayActionTypes.OpenWorkbenchRoute,
+                            "chummer://workspace/workspace-1/build-ghost/workbench", false)
+                    ]
+                };
+                return contradictory with { AnswerDigest = AvatarRuleAnswerDigest.Compute(contradictory) };
+            }
+        };
+        AvatarGatewayService service = CreateService(time, authority);
+        AvatarSessionContextProjection context = Mint(service);
+        AvatarRuleQuestionRequest question = Question(context.ContextRef, "nonce-1", "idem-terminal");
+
+        ActionResult<AvatarRuleAnswerEnvelope> response = await new AvatarGatewayController(service)
+            .ResolveRule(question, CancellationToken.None);
+        Assert.IsInstanceOfType<OkObjectResult>(response.Result);
+        AvatarRuleAnswerEnvelope answer = (AvatarRuleAnswerEnvelope)((OkObjectResult)response.Result).Value!;
+        AvatarRuleAnswerEnvelope expected = AvatarRuleAnswerValidator.SafeUnavailable(authority.Requests[0]);
+
+        Assert.AreEqual(AvatarGatewayStatuses.Unavailable, answer.Status);
+        Assert.IsFalse(answer.AppliesToCurrentCharacter);
+        Assert.IsEmpty(answer.CalculationSteps);
+        Assert.IsEmpty(answer.SourceAnchors);
+        Assert.IsEmpty(answer.AllowedActions);
+        Assert.AreEqual(expected.SpokenAnswer, answer.SpokenAnswer);
+        Assert.AreEqual(expected.ShortAnswer, answer.ShortAnswer);
+        Assert.AreEqual(expected.UncertaintyReason, answer.UncertaintyReason);
+        Assert.AreEqual(expected.AnswerDigest, answer.AnswerDigest);
+        Assert.IsEmpty(AvatarRuleAnswerValidator.Validate(answer, authority.Requests[0]));
+
+        AvatarGatewayOperationResult<AvatarRuleAnswerEnvelope> replay = await service.ResolveRuleAsync(
+            question with { Nonce = "nonce-2" }, CancellationToken.None);
+        Assert.AreEqual(AvatarGatewayCallStatus.IdempotentReplay, replay.Status);
+        Assert.AreSame(answer, replay.Value);
+        Assert.AreEqual(1, authority.Calls);
+    }
+
+    [TestMethod]
+    [DataRow(AvatarGatewayStatuses.Resolved)]
+    [DataRow(AvatarGatewayStatuses.Unresolved)]
+    [DataRow(AvatarGatewayStatuses.Forbidden)]
+    [DataRow(AvatarGatewayStatuses.Unavailable)]
+    [DataRow(AvatarGatewayStatuses.Stale)]
+    [DataRow(AvatarGatewayStatuses.Conflict)]
+    public async Task Consistent_answers_preserve_status_content_and_digest(string status)
+    {
+        ManualTimeProvider time = new(new DateTimeOffset(2026, 8, 25, 6, 0, 0, TimeSpan.Zero));
+        AvatarRuleAnswerEnvelope? supplied = null;
+        FakeAuthority authority = new()
+        {
+            MutateAnswer = answer =>
+            {
+                if (status != AvatarGatewayStatuses.Resolved)
+                {
+                    AvatarSourceAnchor diagnostic = answer.SourceAnchors[0] with
+                    {
+                        Page = null,
+                        LocalSourceRoute = "chummer://sources/sr5-core"
+                    };
+                    answer = answer with
+                    {
+                        Status = status,
+                        SpokenAnswer = "The rule answer cannot be resolved for this context.",
+                        ShortAnswer = "Rule answer unavailable.",
+                        UncertaintyReason = "Fixture diagnostic.",
+                        AppliesToCurrentCharacter = false,
+                        CalculationSteps = [],
+                        SourceAnchors = status == AvatarGatewayStatuses.Unresolved ? [diagnostic] : [],
+                        AllowedActions = status == AvatarGatewayStatuses.Unresolved
+                            ? [answer.AllowedActions[0] with { Route = diagnostic.LocalSourceRoute }] : []
+                    };
+                }
+                supplied = answer with { AnswerDigest = AvatarRuleAnswerDigest.Compute(answer) };
+                return supplied;
+            }
+        };
+        AvatarGatewayService service = CreateService(time, authority);
+        AvatarSessionContextProjection context = Mint(service);
+
+        AvatarGatewayOperationResult<AvatarRuleAnswerEnvelope> result = await service.ResolveRuleAsync(
+            Question(context.ContextRef, "nonce-1", "idem-consistent"), CancellationToken.None);
+
+        Assert.IsTrue(result.Succeeded);
+        Assert.AreSame(supplied, result.Value);
+        Assert.AreEqual(status, result.Value!.Status);
+        Assert.IsEmpty(AvatarRuleAnswerValidator.Validate(result.Value, authority.Requests[0]));
         Assert.AreEqual(1, authority.Calls);
     }
 
