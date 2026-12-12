@@ -3,6 +3,7 @@ using Chummer.Run.AI.Services.Avatar;
 using Chummer.Run.Contracts.Avatar;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using System.Text.Json;
 
 namespace Chummer.BuildGhost.ToughTongue.Tests;
 
@@ -36,6 +37,195 @@ public sealed class AvatarGatewayServiceTests
         Assert.AreEqual(AvatarGatewayCallStatus.IdempotentReplay, replay.Status);
         Assert.AreSame(original.Value, replay.Value);
         Assert.AreEqual(1, authority.Calls);
+    }
+
+    [TestMethod]
+    [DataRow("array")]
+    [DataRow("list")]
+    [DataRow("read-only-view")]
+    public async Task Provider_and_reader_mutations_cannot_change_cached_answer(string collectionKind)
+    {
+        ManualTimeProvider time = new(new DateTimeOffset(2026, 8, 25, 6, 0, 0, TimeSpan.Zero));
+        List<Action> providerMutations = [];
+        AvatarRuleAnswerEnvelope? supplied = null;
+        FakeAuthority authority = new()
+        {
+            MutateAnswer = answer =>
+            {
+                AvatarCalculationStep step = answer.CalculationSteps[0] with
+                {
+                    SourceAnchorIds = Own(answer.CalculationSteps[0].SourceAnchorIds)
+                };
+                supplied = answer with
+                {
+                    CalculationSteps = Own(new[] { step }),
+                    Assumptions = Own(new[] { "Fixture assumption." }),
+                    SourceAnchors = Own(answer.SourceAnchors),
+                    AllowedActions = Own(answer.AllowedActions)
+                };
+                supplied = supplied with { AnswerDigest = AvatarRuleAnswerDigest.Compute(supplied) };
+                return supplied;
+            }
+        };
+        AvatarGatewayService service = CreateService(time, authority);
+        AvatarSessionContextProjection context = Mint(service);
+        AvatarRuleQuestionRequest question = Question(context.ContextRef, "nonce-1", "idem-mutation");
+        AvatarGatewayOperationResult<AvatarRuleAnswerEnvelope> first =
+            await service.ResolveRuleAsync(question, CancellationToken.None);
+        Assert.AreEqual(AvatarGatewayCallStatus.Granted, first.Status);
+        AvatarRuleAnswerEnvelope snapshot = first.Value!;
+        Assert.AreEqual(AvatarGatewayStatuses.Resolved, snapshot.Status);
+        string expected = JsonSerializer.Serialize(snapshot);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(supplied));
+        int nonce = 2;
+        // Mutate every provider-owned collection, including the nested anchor IDs,
+        // and read the idempotency cache after each change.
+        foreach (Action mutate in providerMutations)
+        {
+            mutate();
+            AvatarGatewayOperationResult<AvatarRuleAnswerEnvelope> replay = await service.ResolveRuleAsync(
+                question with { Nonce = $"nonce-{nonce++}" }, CancellationToken.None);
+            Assert.AreEqual(AvatarGatewayCallStatus.IdempotentReplay, replay.Status);
+            Assert.AreEqual(expected, JsonSerializer.Serialize(replay.Value));
+            Assert.AreSame(snapshot, replay.Value);
+            Assert.IsEmpty(AvatarRuleAnswerValidator.Validate(replay.Value, authority.Requests[0]));
+            Assert.AreEqual(snapshot.AnswerDigest, AvatarRuleAnswerDigest.Compute(replay.Value!));
+        }
+        Assert.AreNotSame(supplied, snapshot);
+        AssertImmutable(snapshot.CalculationSteps);
+        AssertImmutable(snapshot.CalculationSteps[0].SourceAnchorIds);
+        AssertImmutable(snapshot.Assumptions);
+        AssertImmutable(snapshot.SourceAnchors);
+        AssertImmutable(snapshot.AllowedActions);
+        AvatarGatewayOperationResult<AvatarRuleAnswerEnvelope> afterReaderMutation = await service.ResolveRuleAsync(
+            question with { Nonce = $"nonce-{nonce}" }, CancellationToken.None);
+        Assert.AreEqual(AvatarGatewayCallStatus.IdempotentReplay, afterReaderMutation.Status);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(afterReaderMutation.Value));
+        Assert.AreEqual(1, authority.Calls);
+
+        IReadOnlyList<T> Own<T>(IEnumerable<T> values)
+        {
+            IList<T> backing = collectionKind == "array" ? values.ToArray() : values.ToList();
+            providerMutations.Add(() => backing[0] = default!);
+            return collectionKind == "read-only-view"
+                ? new System.Collections.ObjectModel.ReadOnlyCollection<T>(backing)
+                : (IReadOnlyList<T>)backing;
+        }
+    }
+
+    [TestMethod]
+    public async Task Snapshot_is_captured_before_validation_reads_provider_collections()
+    {
+        ManualTimeProvider time = new(new DateTimeOffset(2026, 8, 25, 6, 0, 0, TimeSpan.Zero));
+        List<Func<int>> readCounts = [];
+        string? expected = null;
+        FakeAuthority authority = new()
+        {
+            MutateAnswer = answer =>
+            {
+                answer = answer with { Assumptions = ["Fixture assumption."] };
+                answer = answer with { AnswerDigest = AvatarRuleAnswerDigest.Compute(answer) };
+                expected = JsonSerializer.Serialize(answer);
+                return answer with
+                {
+                    CalculationSteps = ReadOnce(new[] { answer.CalculationSteps[0] with
+                    {
+                        SourceAnchorIds = ReadOnce(answer.CalculationSteps[0].SourceAnchorIds)
+                    } }),
+                    Assumptions = ReadOnce(answer.Assumptions),
+                    SourceAnchors = ReadOnce(answer.SourceAnchors),
+                    AllowedActions = ReadOnce(answer.AllowedActions)
+                };
+            }
+        };
+        AvatarGatewayService service = CreateService(time, authority);
+        AvatarRuleQuestionRequest question = Question(Mint(service).ContextRef, "nonce-1", "idem-read-once");
+
+        AvatarGatewayOperationResult<AvatarRuleAnswerEnvelope> first =
+            await service.ResolveRuleAsync(question, CancellationToken.None);
+        AvatarGatewayOperationResult<AvatarRuleAnswerEnvelope> replay = await service.ResolveRuleAsync(
+            question with { Nonce = "nonce-2" }, CancellationToken.None);
+
+        Assert.AreEqual(AvatarGatewayStatuses.Resolved, first.Value?.Status);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(first.Value));
+        Assert.AreEqual(AvatarGatewayCallStatus.IdempotentReplay, replay.Status);
+        Assert.AreSame(first.Value, replay.Value);
+        Assert.IsTrue(readCounts.All(count => count() == 1));
+        Assert.AreEqual(1, authority.Calls);
+
+        IReadOnlyList<T> ReadOnce<T>(IEnumerable<T> values)
+        {
+            SingleReadList<T> list = new(values.ToArray());
+            readCounts.Add(() => list.Reads);
+            return list;
+        }
+    }
+
+    [TestMethod]
+    [DataRow("steps")]
+    [DataRow("step")]
+    [DataRow("anchor-ids")]
+    [DataRow("assumptions")]
+    [DataRow("anchors")]
+    [DataRow("anchor")]
+    [DataRow("actions")]
+    [DataRow("action")]
+    public async Task Snapshot_preserves_malformed_null_members_for_rejection(string member)
+    {
+        ManualTimeProvider time = new(new DateTimeOffset(2026, 8, 25, 6, 0, 0, TimeSpan.Zero));
+        FakeAuthority authority = new()
+        {
+            MutateAnswer = answer => member switch
+            {
+                "steps" => answer with { CalculationSteps = null! },
+                "step" => answer with { CalculationSteps = [null!] },
+                "anchor-ids" => answer with { CalculationSteps = [answer.CalculationSteps[0] with { SourceAnchorIds = null! }] },
+                "assumptions" => answer with { Assumptions = null! },
+                "anchors" => answer with { SourceAnchors = null! },
+                "anchor" => answer with { SourceAnchors = [null!] },
+                "actions" => answer with { AllowedActions = null! },
+                "action" => answer with { AllowedActions = [null!] },
+                _ => throw new AssertFailedException("Unknown fixture member.")
+            }
+        };
+        AvatarGatewayService service = CreateService(time, authority);
+        AvatarRuleQuestionRequest question = Question(Mint(service).ContextRef, "nonce-1", "idem-null");
+
+        AvatarGatewayOperationResult<AvatarRuleAnswerEnvelope> first =
+            await service.ResolveRuleAsync(question, CancellationToken.None);
+        AvatarGatewayOperationResult<AvatarRuleAnswerEnvelope> replay = await service.ResolveRuleAsync(
+            question with { Nonce = "nonce-2" }, CancellationToken.None);
+
+        Assert.AreEqual(AvatarGatewayStatuses.Unavailable, first.Value?.Status);
+        Assert.IsEmpty(AvatarRuleAnswerValidator.Validate(first.Value, authority.Requests[0]));
+        Assert.AreEqual(AvatarGatewayCallStatus.IdempotentReplay, replay.Status);
+        Assert.AreSame(first.Value, replay.Value);
+        Assert.AreEqual(1, authority.Calls);
+    }
+
+    private static void AssertImmutable<T>(IReadOnlyList<T> values)
+    {
+        Assert.IsInstanceOfType<IList<T>>(values);
+        IList<T> list = (IList<T>)values;
+        Assert.IsTrue(list.IsReadOnly);
+        Assert.ThrowsExactly<NotSupportedException>(() => list.Clear());
+        Assert.ThrowsExactly<NotSupportedException>(() => list.Add(default!));
+        if (list.Count > 0) Assert.ThrowsExactly<NotSupportedException>(() => list[0] = default!);
+    }
+
+    private sealed class SingleReadList<T>(T[] items) : IReadOnlyList<T>
+    {
+        public int Reads { get; private set; }
+        public int Count => items.Length;
+        public T this[int index] => items[index];
+
+        public IEnumerator<T> GetEnumerator()
+        {
+            if (++Reads > 1) throw new InvalidOperationException("Provider collection was read again.");
+            return ((IEnumerable<T>)items).GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     [TestMethod]
@@ -351,11 +541,12 @@ public sealed class AvatarGatewayServiceTests
     }
 
     [TestMethod]
+    [DataRow(AvatarGatewayStatuses.Unresolved)]
     [DataRow(AvatarGatewayStatuses.Forbidden)]
     [DataRow(AvatarGatewayStatuses.Unavailable)]
     [DataRow(AvatarGatewayStatuses.Stale)]
     [DataRow(AvatarGatewayStatuses.Conflict)]
-    public async Task Contradictory_terminal_answer_reaches_the_controller_and_replay_only_as_safe_fallback(string status)
+    public async Task Contradictory_answer_reaches_the_controller_and_replay_only_as_safe_fallback(string status)
     {
         ManualTimeProvider time = new(new DateTimeOffset(2026, 8, 25, 6, 0, 0, TimeSpan.Zero));
         FakeAuthority authority = new()
@@ -434,9 +625,12 @@ public sealed class AvatarGatewayServiceTests
                         UncertaintyReason = "Fixture diagnostic.",
                         AppliesToCurrentCharacter = false,
                         CalculationSteps = [],
+                        Assumptions = ["Fixture rule selection is not established."],
                         SourceAnchors = status == AvatarGatewayStatuses.Unresolved ? [diagnostic] : [],
                         AllowedActions = status == AvatarGatewayStatuses.Unresolved
-                            ? [answer.AllowedActions[0] with { Route = diagnostic.LocalSourceRoute }] : []
+                            ? [answer.AllowedActions[0] with { Route = diagnostic.LocalSourceRoute },
+                               new AvatarAllowedAction("open-workbench", AvatarGatewayActionTypes.OpenWorkbenchRoute,
+                                   "chummer://workspace/workspace-1/build-ghost/workbench", false)] : []
                     };
                 }
                 supplied = answer with { AnswerDigest = AvatarRuleAnswerDigest.Compute(answer) };
@@ -445,14 +639,20 @@ public sealed class AvatarGatewayServiceTests
         };
         AvatarGatewayService service = CreateService(time, authority);
         AvatarSessionContextProjection context = Mint(service);
+        AvatarRuleQuestionRequest question = Question(context.ContextRef, "nonce-1", "idem-consistent");
 
         AvatarGatewayOperationResult<AvatarRuleAnswerEnvelope> result = await service.ResolveRuleAsync(
-            Question(context.ContextRef, "nonce-1", "idem-consistent"), CancellationToken.None);
+            question, CancellationToken.None);
+        AvatarGatewayOperationResult<AvatarRuleAnswerEnvelope> replay = await service.ResolveRuleAsync(
+            question with { Nonce = "nonce-2" }, CancellationToken.None);
 
         Assert.IsTrue(result.Succeeded);
-        Assert.AreSame(supplied, result.Value);
+        Assert.AreNotSame(supplied, result.Value);
+        Assert.AreEqual(JsonSerializer.Serialize(supplied), JsonSerializer.Serialize(result.Value));
         Assert.AreEqual(status, result.Value!.Status);
         Assert.IsEmpty(AvatarRuleAnswerValidator.Validate(result.Value, authority.Requests[0]));
+        Assert.AreEqual(AvatarGatewayCallStatus.IdempotentReplay, replay.Status);
+        Assert.AreSame(result.Value, replay.Value);
         Assert.AreEqual(1, authority.Calls);
     }
 
@@ -572,9 +772,10 @@ public sealed class AvatarGatewayServiceTests
             Assert.IsTrue(result.Succeeded);
             Assert.IsTrue(replayResult.Succeeded);
             Assert.IsTrue(laterReplay.Succeeded);
-            Assert.AreSame(completed, result.Value);
-            Assert.AreSame(completed, replayResult.Value);
-            Assert.AreSame(completed, laterReplay.Value);
+            Assert.AreNotSame(completed, result.Value);
+            Assert.AreEqual(JsonSerializer.Serialize(completed), JsonSerializer.Serialize(result.Value));
+            Assert.AreSame(result.Value, replayResult.Value);
+            Assert.AreSame(result.Value, laterReplay.Value);
         }
         else
         {
