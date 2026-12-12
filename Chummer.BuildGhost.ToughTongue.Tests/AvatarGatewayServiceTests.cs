@@ -602,7 +602,7 @@ public sealed class AvatarGatewayServiceTests
     [DataRow(AvatarGatewayStatuses.Unavailable)]
     [DataRow(AvatarGatewayStatuses.Stale)]
     [DataRow(AvatarGatewayStatuses.Conflict)]
-    public async Task Consistent_answers_preserve_status_content_and_digest(string status)
+    public async Task Validated_answers_preserve_status_and_authorized_navigation(string status)
     {
         ManualTimeProvider time = new(new DateTimeOffset(2026, 8, 25, 6, 0, 0, TimeSpan.Zero));
         AvatarRuleAnswerEnvelope? supplied = null;
@@ -648,11 +648,79 @@ public sealed class AvatarGatewayServiceTests
 
         Assert.IsTrue(result.Succeeded);
         Assert.AreNotSame(supplied, result.Value);
-        Assert.AreEqual(JsonSerializer.Serialize(supplied), JsonSerializer.Serialize(result.Value));
+        Assert.IsNotNull(supplied);
         Assert.AreEqual(status, result.Value!.Status);
+        if (status == AvatarGatewayStatuses.Resolved)
+        {
+            Assert.AreEqual(JsonSerializer.Serialize(supplied), JsonSerializer.Serialize(result.Value));
+        }
+        else
+        {
+            AvatarRuleAnswerEnvelope diagnostic = AvatarRuleAnswerValidator.SafeFailure(authority.Requests[0], status);
+            Assert.AreEqual(diagnostic.SpokenAnswer, result.Value.SpokenAnswer);
+            Assert.AreEqual(diagnostic.ShortAnswer, result.Value.ShortAnswer);
+            Assert.AreEqual(diagnostic.UncertaintyReason, result.Value.UncertaintyReason);
+            Assert.IsEmpty(result.Value.Assumptions);
+            CollectionAssert.AreEqual(supplied.SourceAnchors.ToArray(), result.Value.SourceAnchors.ToArray());
+            CollectionAssert.AreEqual(supplied.AllowedActions.ToArray(), result.Value.AllowedActions.ToArray());
+        }
         Assert.IsEmpty(AvatarRuleAnswerValidator.Validate(result.Value, authority.Requests[0]));
         Assert.AreEqual(AvatarGatewayCallStatus.IdempotentReplay, replay.Status);
         Assert.AreSame(result.Value, replay.Value);
+        Assert.AreEqual(1, authority.Calls);
+    }
+
+    [TestMethod]
+    [DataRow(AvatarGatewayStatuses.Unresolved)]
+    [DataRow(AvatarGatewayStatuses.Forbidden)]
+    [DataRow(AvatarGatewayStatuses.Unavailable)]
+    [DataRow(AvatarGatewayStatuses.Stale)]
+    [DataRow(AvatarGatewayStatuses.Conflict)]
+    public async Task Unsupported_character_prose_is_removed_before_controller_response_and_cached_replay(string status)
+    {
+        ManualTimeProvider time = new(new DateTimeOffset(2026, 8, 25, 6, 0, 0, TimeSpan.Zero));
+        AvatarRuleAnswerEnvelope? supplied = null;
+        FakeAuthority authority = new()
+        {
+            MutateAnswer = answer =>
+            {
+                AvatarRuleAnswerEnvelope unsuccessful = answer with
+                {
+                    Status = status,
+                    SpokenAnswer = "Your recoil compensation is three points.",
+                    ShortAnswer = "Your recoil compensation is 3.",
+                    Assumptions = ["Your equipment adds two points of recoil compensation."],
+                    UncertaintyReason = "Your base compensation is one point.",
+                    AppliesToCurrentCharacter = false,
+                    CalculationSteps = [],
+                    SourceAnchors = [],
+                    AllowedActions = []
+                };
+                supplied = unsuccessful with { AnswerDigest = AvatarRuleAnswerDigest.Compute(unsuccessful) };
+                return supplied;
+            }
+        };
+        AvatarGatewayService service = CreateService(time, authority);
+        AvatarSessionContextProjection context = Mint(service);
+        AvatarRuleQuestionRequest question = Question(context.ContextRef, "nonce-1", "idem-diagnostic");
+
+        ActionResult<AvatarRuleAnswerEnvelope> response = await new AvatarGatewayController(service)
+            .ResolveRule(question, CancellationToken.None);
+
+        Assert.IsNotNull(supplied);
+        Assert.IsEmpty(AvatarRuleAnswerValidator.Validate(supplied, authority.Requests[0]));
+        Assert.IsInstanceOfType<OkObjectResult>(response.Result);
+        AvatarRuleAnswerEnvelope answer = (AvatarRuleAnswerEnvelope)((OkObjectResult)response.Result).Value!;
+        AvatarRuleAnswerEnvelope expected = AvatarRuleAnswerValidator.SafeFailure(authority.Requests[0], status);
+        Assert.AreEqual(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(answer));
+        Assert.AreNotEqual(supplied.AnswerDigest, answer.AnswerDigest);
+        Assert.AreEqual("Your recoil compensation is three points.", supplied.SpokenAnswer);
+        Assert.IsEmpty(AvatarRuleAnswerValidator.Validate(answer, authority.Requests[0]));
+
+        AvatarGatewayOperationResult<AvatarRuleAnswerEnvelope> replay = await service.ResolveRuleAsync(
+            question with { Nonce = "nonce-2" }, CancellationToken.None);
+        Assert.AreEqual(AvatarGatewayCallStatus.IdempotentReplay, replay.Status);
+        Assert.AreSame(answer, replay.Value);
         Assert.AreEqual(1, authority.Calls);
     }
 

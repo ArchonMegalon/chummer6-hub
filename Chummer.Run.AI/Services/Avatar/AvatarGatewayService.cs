@@ -266,7 +266,7 @@ internal sealed class AvatarGatewayService(
             // boundary also covers adapters other than the typed HTTP client.
             IReadOnlyList<string> failures = AvatarRuleAnswerValidator.Validate(answer, request);
             return failures.Count == 0
-                ? answer!
+                ? AvatarRuleAnswerValidator.WithStatusOwnedDiagnostics(answer!, request)
                 : AvatarRuleAnswerValidator.SafeUnavailable(request);
         }
         catch (AvatarRuleAuthorityException exception)
@@ -289,45 +289,15 @@ internal sealed class AvatarGatewayService(
     }
 
     private static AvatarRuleAnswerEnvelope SafeScopeFailure(AvatarRuleAuthorityRequest request)
-        => AvatarRuleAnswerValidator.SafeFailure(
-            request,
-            AvatarGatewayStatuses.Forbidden,
-            IsGerman(request.Locale)
-                ? "Dieser Rook-Kontext ist nicht für charakterbezogene Regelfragen freigegeben."
-                : "This Rook context is not authorized for character-bound rule questions.",
-            IsGerman(request.Locale)
-                ? "Regelabfrage nicht freigegeben."
-                : "Rule question is not authorized.",
-            "required-read-scopes-missing");
+        => AvatarRuleAnswerValidator.SafeFailure(request, AvatarGatewayStatuses.Forbidden);
 
     private static AvatarRuleAnswerEnvelope SafeAuthorityConflict(
         AvatarRuleAuthorityRequest request)
-        => AvatarRuleAnswerValidator.SafeFailure(
-            request,
-            AvatarGatewayStatuses.Conflict,
-            IsGerman(request.Locale)
-                ? "Der Charakter wurde seit Beginn dieser Analyse verändert. Bitte lade den aktuellen Kontext neu."
-                : "The character changed after this analysis began. Reload the current context.",
-            IsGerman(request.Locale)
-                ? "Charakterkontext hat sich geändert."
-                : "The character context changed.",
-            "chummer-core-rule-authority-conflict");
+        => AvatarRuleAnswerValidator.SafeFailure(request, AvatarGatewayStatuses.Conflict);
 
     private static AvatarRuleAnswerEnvelope SafeAuthorityStale(
         AvatarRuleAuthorityRequest request)
-        => AvatarRuleAnswerValidator.SafeFailure(
-            request,
-            AvatarGatewayStatuses.Stale,
-            IsGerman(request.Locale)
-                ? "Dieser Charakterkontext ist abgelaufen. Bitte öffne Rook erneut aus Chummer."
-                : "This character context expired. Open Rook again from Chummer.",
-            IsGerman(request.Locale)
-                ? "Charakterkontext ist abgelaufen."
-                : "The character context expired.",
-            "chummer-core-rule-authority-stale");
-
-    private static bool IsGerman(string? locale)
-        => locale?.StartsWith("de", StringComparison.OrdinalIgnoreCase) is true;
+        => AvatarRuleAnswerValidator.SafeFailure(request, AvatarGatewayStatuses.Stale);
 
     private static AvatarRuleAuthorityRequest BuildAuthorityRequest(
         AvatarContextSnapshot context,
