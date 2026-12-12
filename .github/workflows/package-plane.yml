@@ -126,6 +126,7 @@ jobs:
             tests/test_materialize_release_authority_advance_request.py \
             tests/test_materialize_release_scorecard_handoff.py \
             tests/test_materialize_release_ready_campaign_preview.py \
+            tests/test_release_ready_registry_authority.py \
             tests/test_candidate_import_authority.py \
             tests/test_verify_release_scope_decision.py \
             tests/test_materialize_staged_release_finalizer_handoff.py \
@@ -233,6 +234,7 @@ jobs:
             tests/test_materialize_release_authority_advance_request.py \
             tests/test_materialize_release_scorecard_handoff.py \
             tests/test_materialize_release_ready_campaign_preview.py \
+            tests/test_release_ready_registry_authority.py \
             tests/test_verify_release_scope_decision.py \
             tests/test_materialize_staged_release_finalizer_handoff.py \
             tests/test_finalize_staged_release.py \
