@@ -334,6 +334,19 @@ public static class AvatarRuleAnswerValidator
             failures.Add("uncertainty-reason-required");
         }
 
+        // Unresolved answers may retain diagnostic sources/navigation. Terminal
+        // failures cannot present current-character mechanics or navigable evidence.
+        if (answer.Status is AvatarGatewayStatuses.Forbidden
+            or AvatarGatewayStatuses.Unavailable
+            or AvatarGatewayStatuses.Stale
+            or AvatarGatewayStatuses.Conflict)
+        {
+            if (answer.AppliesToCurrentCharacter) failures.Add("terminal-character-applicability-forbidden");
+            if (answer.CalculationSteps?.Count > 0) failures.Add("terminal-calculation-steps-forbidden");
+            if (answer.SourceAnchors?.Count > 0) failures.Add("terminal-source-anchors-forbidden");
+            if (answer.AllowedActions?.Count > 0) failures.Add("terminal-actions-forbidden");
+        }
+
         HashSet<string> anchorIds = new(StringComparer.Ordinal);
         foreach (AvatarSourceAnchor anchor in answer.SourceAnchors ?? [])
         {

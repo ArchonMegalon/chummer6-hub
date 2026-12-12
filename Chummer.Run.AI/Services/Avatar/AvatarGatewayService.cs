@@ -262,6 +262,8 @@ internal sealed class AvatarGatewayService(
             AvatarRuleAnswerEnvelope answer = await ruleAuthorityClient
                 .ResolveAsync(request, cancellationToken)
                 .ConfigureAwait(false);
+            // Validate every status before caching or returning it to the provider.
+            // Contradictory terminal answers use the same safe fallback as other invalid packets.
             IReadOnlyList<string> failures = AvatarRuleAnswerValidator.Validate(answer, request);
             return failures.Count == 0
                 ? answer
