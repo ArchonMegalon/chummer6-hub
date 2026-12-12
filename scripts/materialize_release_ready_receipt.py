@@ -2271,6 +2271,17 @@ def current_release_channel_path() -> Path:
     )
 
 
+def current_release_channel_receipt() -> tuple[Path, dict[str, object], str, str | None]:
+    """Read the selected authority again, retaining digest failures for diagnostics."""
+
+    try:
+        path, _raw, payload = prepare_current_release_channel()
+    except ValueError as exc:
+        path = current_release_channel_path()
+        return path, {}, "invalid" if path.exists() else "missing", str(exc)
+    return path, payload, "loaded", None
+
+
 def supply_chain_receipt_validation_failures(
     payload: dict[str, object],
     *,
@@ -4226,10 +4237,10 @@ def collect_current_blocking_failures(*, refresh_windows_runtime_receipts: bool 
     blocking_gate_artifacts = current_blocking_gate_artifacts(
         refresh_windows_runtime_receipts=refresh_windows_runtime_receipts
     )
-    release_channel_path = REGISTRY_PUBLISHED_ROOT / "RELEASE_CHANNEL.generated.json"
-    release_channel, release_channel_load_status = load_json_with_status(release_channel_path)
+    release_channel_path, release_channel, _load_status, release_channel_load_failure = (
+        current_release_channel_receipt()
+    )
     public_release_snapshot = load_json(PUBLIC_RELEASE_SNAPSHOT)
-    release_channel_load_failure = receipt_load_failure("release channel", release_channel_path, release_channel_load_status)
     if release_channel_load_failure:
         blockers.append(f"FAIL release_channel: {release_channel_load_failure}")
     else:
@@ -4360,8 +4371,9 @@ def collect_current_blocking_failures(*, refresh_windows_runtime_receipts: bool 
 
 
 def current_receipt_states() -> dict[str, dict[str, object]]:
-    release_channel_path = REGISTRY_PUBLISHED_ROOT / "RELEASE_CHANNEL.generated.json"
-    release_channel, release_channel_load_status = load_json_with_status(release_channel_path)
+    release_channel_path, release_channel, release_channel_load_status, release_channel_error = (
+        current_release_channel_receipt()
+    )
     receipt_paths = {
         "release_channel": release_channel_path,
         "flagship_product_readiness": PUBLISHED_ROOT / "FLAGSHIP_PRODUCT_READINESS_GATE.generated.json",
@@ -4374,6 +4386,8 @@ def current_receipt_states() -> dict[str, dict[str, object]]:
     states = {
         "release_channel": receipt_state(release_channel_path, release_channel, release_channel_load_status),
     }
+    if release_channel_error:
+        states["release_channel"]["semantic_failures"] = [release_channel_error]
     for key, path in receipt_paths.items():
         if key == "release_channel":
             continue
@@ -4740,7 +4754,7 @@ def authoritative_controller_environment(
         )
 
     _release_channel_path, release_channel_bytes, _release_channel_payload = (
-        prepare_current_release_channel(ambient, force_refresh=True)
+        prepare_current_release_channel(ambient)
     )
     release_channel_sha256 = hashlib.sha256(
         release_channel_bytes
@@ -6982,10 +6996,10 @@ def run_authoritative_release_controller(
 ) -> dict[str, object]:
     """Own plan, process launch, waits, identity checks, and final authority."""
 
-    environment = authoritative_controller_environment(environment)
     transcript: list[str] = []
     stderr_lines: list[str] = []
     try:
+        environment = authoritative_controller_environment(environment)
         process_containment = ensure_authoritative_process_containment()
         plan = authoritative_release_execution_plan(
             environment,
@@ -8457,7 +8471,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         campaign_preview_declaration = campaign_operability_preview_declaration(
             dict(os.environ),
-            load_json(REGISTRY_PUBLISHED_ROOT / "RELEASE_CHANNEL.generated.json"),
+            prepare_current_release_channel()[2],
         )
     except ValueError as exc:
         publish_release_ready_materialization_failure(
@@ -8522,7 +8536,11 @@ def main(argv: list[str] | None = None) -> int:
             payload,
             campaign_preview_declaration,
         )
-        release_channel = load_json(REGISTRY_PUBLISHED_ROOT / "RELEASE_CHANNEL.generated.json")
+        try:
+            release_channel = prepare_current_release_channel()[2]
+        except ValueError as exc:
+            print(f"release truth projection retry rejected: {exc}", file=sys.stderr)
+            return 1
         projection_refresh = converge_release_truth_projection(payload, release_channel, env)
         projection_retry = payload.get("projection_retry")
         if isinstance(projection_retry, dict):
@@ -8546,7 +8564,12 @@ def main(argv: list[str] | None = None) -> int:
             refresh_windows_runtime_receipts=refresh_windows_runtime_receipts
         )
         root_context = current_release_truth_root_context()
-        release_channel = load_json(REGISTRY_PUBLISHED_ROOT / "RELEASE_CHANNEL.generated.json")
+        _path, release_channel, _load_status, release_channel_error = current_release_channel_receipt()
+        if release_channel_error:
+            failure = f"FAIL release_channel: {release_channel_error}"
+            if failure not in failures:
+                failures.append(failure)
+            failed_gates = extract_failed_gates(failures)
         payload = {
             "contract_name": "chummer.release_ready",
             "generated_at_utc": now_iso(),
@@ -8619,11 +8642,14 @@ def main(argv: list[str] | None = None) -> int:
             failure_lines.append(
                 f"verify_release_ready last started gate: {progress['last_started_gate']}"
             )
-    release_channel = load_json(REGISTRY_PUBLISHED_ROOT / "RELEASE_CHANNEL.generated.json")
-    failure_lines.extend(
-        f"FAIL release_channel: {failure}"
-        for failure in workspace_portal_release_channel_drift_failures(release_channel)
-    )
+    _path, release_channel, _load_status, release_channel_error = current_release_channel_receipt()
+    if release_channel_error:
+        failure_lines.append(f"FAIL release_channel: {release_channel_error}")
+    else:
+        failure_lines.extend(
+            f"FAIL release_channel: {failure}"
+            for failure in workspace_portal_release_channel_drift_failures(release_channel)
+        )
     failed_gates = extract_failed_gates(failure_lines)
     saw_ready_marker, not_ready_lines = verdict_markers(stdout, stderr)
     if not_ready_lines:
@@ -8764,9 +8790,11 @@ def main(argv: list[str] | None = None) -> int:
                 else None
             ),
         )
-    if payload.get("status") == "pass" and OUTPUT_PATH == DEFAULT_OUTPUT_PATH:
+    if payload.get("status") == "pass":
         try:
-            revalidate_authoritative_release_result(validated_release_binding, env)
+            prepare_current_release_channel()
+            if OUTPUT_PATH == DEFAULT_OUTPUT_PATH:
+                revalidate_authoritative_release_result(validated_release_binding, env)
         except ValueError as exc:
             failure = f"FAIL release_authority_final_revalidation: {exc}"
             failures = normalized_string_list(payload.get("failures"))
