@@ -109,8 +109,8 @@ public sealed class AvatarRuleAuthorityClient(
                     "avatar-rule-authority-content-type-invalid");
             }
 
-            AvatarRuleAnswerEnvelope answer = await ReadBoundedAsync(response.Content, budget.Token)
-                .ConfigureAwait(false);
+            AvatarRuleAnswerEnvelope answer = AvatarRuleAnswerSnapshot.Capture(
+                await ReadBoundedAsync(response.Content, budget.Token).ConfigureAwait(false));
             IReadOnlyList<string> failures = AvatarRuleAnswerValidator.Validate(answer, request);
             if (failures.Count != 0)
             {
@@ -274,6 +274,30 @@ public sealed class AvatarRuleAuthorityClient(
     }
 }
 
+internal static class AvatarRuleAnswerSnapshot
+{
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(answer))]
+    public static AvatarRuleAnswerEnvelope? Capture(AvatarRuleAnswerEnvelope? answer)
+        => answer is null ? null : answer with
+        {
+            // Copy before validation so the digest and cached result refer to the
+            // same owned data. IReadOnlyList alone can still wrap mutable storage.
+            CalculationSteps = answer.CalculationSteps is null ? null! : Array.AsReadOnly(
+                answer.CalculationSteps.Select(static step => step is null ? null! : step with
+                {
+                    SourceAnchorIds = Copy(step.SourceAnchorIds)
+                }).ToArray()),
+            Assumptions = Copy(answer.Assumptions),
+            SourceAnchors = Copy(answer.SourceAnchors),
+            AllowedActions = Copy(answer.AllowedActions)
+        };
+
+    // Keep malformed nulls intact for the validator; never repair or re-sign input.
+    // The remaining elements are sealed records containing only immutable scalars.
+    private static IReadOnlyList<T> Copy<T>(IReadOnlyList<T>? values)
+        => values is null ? null! : Array.AsReadOnly(values.ToArray());
+}
+
 public static class AvatarRuleAnswerValidator
 {
     private static readonly IReadOnlySet<string> AllowedStatuses = new HashSet<string>(StringComparer.Ordinal)
@@ -334,8 +358,15 @@ public static class AvatarRuleAnswerValidator
             failures.Add("uncertainty-reason-required");
         }
 
-        // Unresolved answers may retain diagnostic sources/navigation. Terminal
-        // failures cannot present current-character mechanics or navigable evidence.
+        // Diagnostic evidence/navigation is useful even without a resolved rule,
+        // but cannot assert a calculation or applicability to this character.
+        if (answer.Status == AvatarGatewayStatuses.Unresolved)
+        {
+            if (answer.AppliesToCurrentCharacter) failures.Add("unresolved-character-applicability-forbidden");
+            if (answer.CalculationSteps?.Count > 0) failures.Add("unresolved-calculation-steps-forbidden");
+        }
+
+        // Terminal failures cannot present mechanics or navigable evidence.
         if (answer.Status is AvatarGatewayStatuses.Forbidden
             or AvatarGatewayStatuses.Unavailable
             or AvatarGatewayStatuses.Stale

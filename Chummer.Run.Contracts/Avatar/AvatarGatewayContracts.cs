@@ -130,8 +130,9 @@ public sealed record AvatarAllowedAction(
 
 /// <summary>
 /// A resolved answer requires a grounded calculation and paged sources. Unresolved
-/// answers may retain diagnostic sources and read-only navigation with an uncertainty
-/// reason. Forbidden, unavailable, stale and conflict answers are terminal explanations:
+/// answers may retain assumptions, diagnostic sources and read-only navigation with an
+/// uncertainty reason, but cannot apply to the current character or contain calculation
+/// steps. Forbidden, unavailable, stale and conflict answers are terminal explanations:
 /// they must not apply to the current character or contain calculation steps, source
 /// anchors or allowed actions. Every status remains bound to the request and answer digests.
 /// </summary>

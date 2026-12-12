@@ -198,6 +198,88 @@ public sealed class AvatarRuleAnswerValidatorTests
     }
 
     [TestMethod]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public async Task Unresolved_answers_reject_applicability_and_calculations_even_with_a_valid_digest(
+        bool appliesToCharacter, bool hasCalculation)
+    {
+        AvatarRuleAuthorityRequest request = Request();
+        AvatarRuleAnswerEnvelope grounded = ValidAnswer(request);
+        AvatarRuleAnswerEnvelope answer = grounded with
+        {
+            Status = AvatarGatewayStatuses.Unresolved,
+            UncertaintyReason = "The applicable rule is not established.",
+            AppliesToCurrentCharacter = appliesToCharacter,
+            CalculationSteps = hasCalculation ? grounded.CalculationSteps : []
+        };
+        answer = answer with { AnswerDigest = AvatarRuleAnswerDigest.Compute(answer) };
+        List<string> expectedFailures = [];
+        if (appliesToCharacter) expectedFailures.Add("unresolved-character-applicability-forbidden");
+        if (hasCalculation) expectedFailures.Add("unresolved-calculation-steps-forbidden");
+
+        CollectionAssert.AreEquivalent(
+            expectedFailures, AvatarRuleAnswerValidator.Validate(answer, request).ToArray());
+
+        // Exercise the real typed HTTP client with an in-memory response only.
+        AvatarRuleAuthorityException exception = await InvokeInvalidResponse(
+            request, JsonSerializer.Serialize(answer), "application/json");
+        foreach (string failure in expectedFailures) StringAssert.Contains(exception.Reason, failure);
+    }
+
+    [TestMethod]
+    [DataRow(AvatarGatewayStatuses.Resolved)]
+    [DataRow(AvatarGatewayStatuses.Unresolved)]
+    public async Task Authority_client_returns_immutable_validated_collections(string status)
+    {
+        AvatarRuleAuthorityRequest request = Request();
+        AvatarRuleAnswerEnvelope answer = ValidAnswer(request) with { Assumptions = ["Fixture assumption."] };
+        if (status == AvatarGatewayStatuses.Unresolved)
+        {
+            AvatarSourceAnchor diagnostic = answer.SourceAnchors[0] with
+            {
+                Page = null,
+                LocalSourceRoute = "chummer://sources/sr5-core"
+            };
+            answer = answer with
+            {
+                Status = status,
+                SpokenAnswer = "The applicable rule is not established.",
+                ShortAnswer = "Rule answer unresolved.",
+                AppliesToCurrentCharacter = false,
+                CalculationSteps = [],
+                SourceAnchors = [diagnostic],
+                AllowedActions = [answer.AllowedActions[0] with { Route = diagnostic.LocalSourceRoute }],
+                UncertaintyReason = "No page-backed source is available."
+            };
+        }
+        answer = answer with { AnswerDigest = AvatarRuleAnswerDigest.Compute(answer) };
+        using HttpClient http = new(new StaticResponseHandler(JsonSerializer.Serialize(answer), "application/json"));
+        AvatarRuleAuthorityClient client = new(http, AuthorityConfiguration());
+
+        AvatarRuleAnswerEnvelope result = await client.ResolveAsync(request, CancellationToken.None);
+
+        Assert.AreEqual(JsonSerializer.Serialize(answer), JsonSerializer.Serialize(result));
+        Assert.IsEmpty(AvatarRuleAnswerValidator.Validate(result, request));
+        AssertImmutable(result.CalculationSteps);
+        AssertImmutable(result.Assumptions);
+        AssertImmutable(result.SourceAnchors);
+        AssertImmutable(result.AllowedActions);
+        foreach (AvatarCalculationStep step in result.CalculationSteps) AssertImmutable(step.SourceAnchorIds);
+        Assert.AreEqual(result.AnswerDigest, AvatarRuleAnswerDigest.Compute(result));
+    }
+
+    private static void AssertImmutable<T>(IReadOnlyList<T> values)
+    {
+        Assert.IsInstanceOfType<IList<T>>(values);
+        IList<T> list = (IList<T>)values;
+        Assert.IsTrue(list.IsReadOnly);
+        Assert.ThrowsExactly<NotSupportedException>(() => list.Clear());
+        Assert.ThrowsExactly<NotSupportedException>(() => list.Add(default!));
+        if (list.Count > 0) Assert.ThrowsExactly<NotSupportedException>(() => list[0] = default!);
+    }
+
+    [TestMethod]
     [DataRow(AvatarGatewayStatuses.Forbidden)]
     [DataRow(AvatarGatewayStatuses.Unavailable)]
     [DataRow(AvatarGatewayStatuses.Stale)]
@@ -449,7 +531,14 @@ public sealed class AvatarRuleAnswerValidatorTests
         string body,
         string mediaType)
     {
-        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(
+        using HttpClient http = new(new StaticResponseHandler(body, mediaType));
+        AvatarRuleAuthorityClient client = new(http, AuthorityConfiguration());
+        return await Assert.ThrowsExactlyAsync<AvatarRuleAuthorityException>(
+            () => client.ResolveAsync(request, CancellationToken.None));
+    }
+
+    private static IConfiguration AuthorityConfiguration()
+        => new ConfigurationBuilder().AddInMemoryCollection(
             new Dictionary<string, string?>
             {
                 [AvatarRuleAuthorityClient.EndpointConfigurationKey] =
@@ -462,20 +551,6 @@ public sealed class AvatarRuleAnswerValidatorTests
                 [AvatarRuleAuthorityClient.CorePackageVersionConfigurationKey] = "6.0.0-avatar-authority.1",
                 [AvatarRuleAuthorityClient.CorePackageDigestConfigurationKey] = CorePackageDigest
             }).Build();
-        using HttpClient http = new(new StaticResponseHandler(body, mediaType));
-        AvatarRuleAuthorityClient client = new(http, configuration);
-        try
-        {
-            await client.ResolveAsync(request, CancellationToken.None);
-        }
-        catch (AvatarRuleAuthorityException exception)
-        {
-            return exception;
-        }
-
-        Assert.Fail("The authority client accepted an invalid response.");
-        throw new InvalidOperationException("unreachable");
-    }
 
     private static AvatarRuleAuthorityRequest Request()
     {

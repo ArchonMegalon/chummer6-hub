@@ -259,14 +259,14 @@ internal sealed class AvatarGatewayService(
     {
         try
         {
-            AvatarRuleAnswerEnvelope answer = await ruleAuthorityClient
+            AvatarRuleAnswerEnvelope? answer = AvatarRuleAnswerSnapshot.Capture(await ruleAuthorityClient
                 .ResolveAsync(request, cancellationToken)
-                .ConfigureAwait(false);
-            // Validate every status before caching or returning it to the provider.
-            // Contradictory terminal answers use the same safe fallback as other invalid packets.
+                .ConfigureAwait(false));
+            // Validate the owned immutable snapshot before cache admission. This
+            // boundary also covers adapters other than the typed HTTP client.
             IReadOnlyList<string> failures = AvatarRuleAnswerValidator.Validate(answer, request);
             return failures.Count == 0
-                ? answer
+                ? answer!
                 : AvatarRuleAnswerValidator.SafeUnavailable(request);
         }
         catch (AvatarRuleAuthorityException exception)
