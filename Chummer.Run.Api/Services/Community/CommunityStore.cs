@@ -29,6 +29,8 @@ public sealed class CommunityStore : IDisposable
     private const string PrimarySchema = "chummer.hub.community-primary/v3";
     // A v3 writer must never erase the settings on a live or accepted invite.
     private const string BriefSchema = "chummer.hub.community-primary/v4";
+    // Older writers must not discard an explicitly confirmed workspace association.
+    private const string GrantReviewSchema = "chummer.hub.community-primary/v5";
     private const int MaximumPrimaryBytes = 16 * 1024 * 1024;
     private sealed record PrimaryEnvelope(string Schema, CommunityStoreSnapshot Snapshot);
     private readonly ILogger<CommunityStore> _logger;
@@ -113,8 +115,8 @@ public sealed class CommunityStore : IDisposable
             {
                 if (head.Bytes.Length > MaximumPrimaryBytes) throw new InvalidDataException("Community primary state is oversized.");
                 var envelope = JsonSerializer.Deserialize<PrimaryEnvelope>(head.Bytes, _jsonOptions);
-                if (envelope is not { Schema: PrimarySchema or BriefSchema, Snapshot: not null }
-                    || (envelope.Schema == BriefSchema) != (envelope.Snapshot.RunnerBriefs is { Count: > 0 }))
+                if (envelope is not { Snapshot: not null }
+                    || envelope.Schema != PrimarySchemaFor(envelope.Snapshot))
                     throw new InvalidDataException("Community primary schema is invalid.");
                 snapshot = envelope.Snapshot;
                 ValidatePrimarySnapshot(snapshot);
@@ -128,6 +130,37 @@ public sealed class CommunityStore : IDisposable
 
     private static CommunityStoreSnapshot EmptySnapshot() => new([], [], [], [], [], [], [], [], [], [], [], [], [],
         CampaignInviteAttempts: new Dictionary<string, CampaignInviteAttemptWindow>());
+
+    private static string PrimarySchemaFor(CommunityStoreSnapshot snapshot)
+        => snapshot.RunnerGrantReviews is { Count: > 0 } ? GrantReviewSchema
+            : snapshot.RunnerBriefs is { Count: > 0 } ? BriefSchema : PrimarySchema;
+
+    private static void ValidateRunnerGrantReviews(IReadOnlyList<RunnerGrantReviewBinding>? bindings)
+    {
+        static bool Id(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 128
+            && !value.Any(c => char.IsWhiteSpace(c) || char.IsControl(c));
+        static bool Digest(string? value) => value is { Length: 64 }
+            && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+        var tickets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reviews = new HashSet<string>(StringComparer.Ordinal);
+        var workspaces = new HashSet<(string, string)>();
+        var runners = new HashSet<(string, string)>();
+        foreach (var binding in bindings ?? [])
+        {
+            if (binding is null || !Id(binding.UserId) || !Id(binding.GroupId) || !Id(binding.MembershipId)
+                || !Id(binding.RunnerTicketId) || !Id(binding.RunnerDossierId)
+                || !Guid.TryParseExact(binding.ReviewId, "N", out var review) || review == Guid.Empty
+                || !Guid.TryParseExact(binding.BriefRevision, "N", out var brief) || brief == Guid.Empty
+                || string.IsNullOrWhiteSpace(binding.WorkspaceId) || binding.WorkspaceId.Length > 128
+                || binding.WorkspaceId != binding.WorkspaceId.Trim() || binding.WorkspaceId.Any(char.IsControl)
+                || binding.Version <= 0 || binding.RemoteRevision <= 0
+                || !Digest(binding.WorkspaceOwnerSha256) || !Digest(binding.ServerTokenSha256) || !Digest(binding.ContinuationDigest)
+                || !tickets.Add(binding.RunnerTicketId) || !reviews.Add(binding.ReviewId)
+                || !workspaces.Add((binding.WorkspaceOwnerSha256, binding.WorkspaceId))
+                || !runners.Add((binding.UserId, binding.RunnerDossierId)))
+                throw new InvalidDataException("Runner grant review bindings are invalid or conflicting.");
+        }
+    }
 
     private static void ValidatePrimarySnapshot(CommunityStoreSnapshot snapshot)
     {
@@ -176,6 +209,7 @@ public sealed class CommunityStore : IDisposable
     public Dictionary<string, GroupDto> GroupsById { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, JoinCodeDto> JoinCodesByValue { get; } = new(StringComparer.OrdinalIgnoreCase);
     internal Dictionary<string, GroupRunnerBrief> RunnerBriefs { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal Dictionary<string, RunnerGrantReviewBinding> RunnerGrantReviews { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, RunnerTicketDto> RunnerTicketsById { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ChronicleProjectDto> ChronicleProjectsById { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, BoostCampaignDto> CampaignsById { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -447,6 +481,7 @@ public sealed class CommunityStore : IDisposable
         PlaySessionAuthorizationValidator.ValidateTimeHighWater(PlayAuthorizationTimeHighWaterUtc);
 
         var snapshot = CaptureSnapshotLocked();
+        ValidateRunnerGrantReviews(snapshot.RunnerGrantReviews);
 
         CampaignCollaborationStateValidator.ValidateSnapshot(
             snapshot.CampaignCollaborationInvites ?? Array.Empty<CampaignCollaborationInviteState>(),
@@ -468,7 +503,7 @@ public sealed class CommunityStore : IDisposable
         if (_primary is not null)
         {
             ValidatePrimarySnapshot(snapshot);
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new PrimaryEnvelope(RunnerBriefs.Count == 0 ? PrimarySchema : BriefSchema, snapshot), _jsonOptions);
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new PrimaryEnvelope(PrimarySchemaFor(snapshot), snapshot), _jsonOptions);
             TeableRevisionStore.Head? written = null;
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             try
@@ -632,6 +667,8 @@ public sealed class CommunityStore : IDisposable
                 .GroupBy(static item => item.Value)
                 .Select(static items => new RunnerBriefSnapshot(items.Key, items.Select(item => item.Key).Order(StringComparer.Ordinal).ToArray()))
                 .OrderBy(static row => row.Brief.Revision, StringComparer.Ordinal).ToArray(),
+            RunnerGrantReviews: RunnerGrantReviews.Count == 0 ? null : RunnerGrantReviews.Values
+                .OrderBy(static binding => binding.RunnerTicketId, StringComparer.Ordinal).ToArray(),
             RunnerTickets: RunnerTicketsById.Values
                 .OrderBy(static ticket => ticket.RunnerTicketId, StringComparer.OrdinalIgnoreCase)
                 .ToArray(),
@@ -745,6 +782,7 @@ public sealed class CommunityStore : IDisposable
 
     private void ApplySnapshotLocked(CommunityStoreSnapshot snapshot)
     {
+        ValidateRunnerGrantReviews(snapshot.RunnerGrantReviews);
         CampaignInviteAttemptsByUserId.Clear();
         foreach (var item in snapshot.CampaignInviteAttempts ?? new Dictionary<string, CampaignInviteAttemptWindow>())
             CampaignInviteAttemptsByUserId.Add(item.Key, item.Value);
@@ -777,6 +815,9 @@ public sealed class CommunityStore : IDisposable
         GroupsById.Clear();
         JoinCodesByValue.Clear();
         RunnerTicketsById.Clear();
+        RunnerGrantReviews.Clear();
+        foreach (var binding in snapshot.RunnerGrantReviews ?? [])
+            RunnerGrantReviews.Add(binding.RunnerTicketId, binding);
         RunnerBriefs.Clear();
         foreach (var binding in snapshot.RunnerBriefs ?? [])
         {
@@ -1206,7 +1247,8 @@ internal sealed record CommunityStoreSnapshot(
     IReadOnlyList<CampaignTeardownIdempotencyState>? CampaignTeardowns = null,
     HubArtifactStoreBackupPackage? CampaignArtifactRegistry = null,
     IReadOnlyDictionary<string, CampaignInviteAttemptWindow>? CampaignInviteAttempts = null,
-    IReadOnlyList<RunnerBriefSnapshot>? RunnerBriefs = null);
+    IReadOnlyList<RunnerBriefSnapshot>? RunnerBriefs = null,
+    IReadOnlyList<RunnerGrantReviewBinding>? RunnerGrantReviews = null);
 
 internal sealed record CampaignCollaborationTransactionSnapshot(
     IReadOnlyList<HubUserDto> Users,

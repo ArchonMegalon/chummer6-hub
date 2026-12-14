@@ -11,12 +11,39 @@
         <h3>Origin Dossier prompt</h3>
         <p>@Model.OriginPrompt</p>
     }
-    @if (Model.BonusKarma > 0 || Model.BonusNuyen > 0 || Model.ExtraQuality || Model.RestrictedWareException || Model.Gear is not null || Model.OtherGrants is not null)
+    @if (Model.BonusKarma > 0 || Model.BonusNuyen > 0 || Model.QualityId is not null || Model.WareId is not null || Model.ExtraQuality || Model.RestrictedWareException || Model.Gear is not null || Model.OtherGrants is not null)
     {
         <h3>Creation grants and requirements</h3>
         <ul>
             @if (Model.BonusKarma > 0) { <li>+@Model.BonusKarma Karma</li> }
             @if (Model.BonusNuyen > 0) { <li>+@Model.BonusNuyen.ToString("N0") ¥</li> }
+            @if (Model.QualityId is not null)
+            {
+                <li>
+                    @(Model.QualityRequired ? "Required quality" : "Quality grant"): <code>@Model.QualityId</code>
+                    @if (Model.QualitySelection is not null) { <span>— @Model.QualitySelection</span> }
+                    <ul>
+                        @if (Model.QualityRuleExceptions?.SuppressKarmaReward == true) { <li>No Karma reward for this quality.</li> }
+                        @if (Model.QualityRuleExceptions?.WaiveKarmaCost == true) { <li>Karma cost waived for this quality.</li> }
+                        @if (Model.QualityRuleExceptions?.WaiveKarmaLimit == true) { <li>Quality Karma limit waived for this quality.</li> }
+                        @if (Model.QualityRuleExceptions?.WaivePrerequisites == true) { <li>Prerequisites waived for this quality.</li> }
+                    </ul>
+                </li>
+            }
+            @if (Model.WareId is not null)
+            {
+                <li>
+                    Ware grant: <code>@Model.WareId</code>
+                    @if (Model.WareRating is not null) { <span>— rating @Model.WareRating</span> }
+                    <ul>
+                        @if (Model.WareRuleExceptions?.WaiveNuyenCost == true) { <li>Nuyen cost waived for this ware.</li> }
+                        @if (Model.WareRuleExceptions?.WaiveAvailabilityLimit == true) { <li>Availability limit waived for this ware.</li> }
+                        @if (Model.WareRuleExceptions?.WaiveLegality == true) { <li>Legality restriction waived for this ware.</li> }
+                        @if (Model.WareRuleExceptions?.WaivePrerequisites == true) { <li>Prerequisites waived for this ware.</li> }
+                        @if (Model.WareRuleExceptions?.WaiveEssenceCost == true) { <li>Essence cost waived for this ware.</li> }
+                    </ul>
+                </li>
+            }
             @if (Model.ExtraQuality) { <li>One extra quality</li> }
             @if (Model.RestrictedWareException) { <li>One restricted ware exception</li> }
             @if (Model.Gear is not null) { <li>Starting gear — @Model.Gear</li> }
