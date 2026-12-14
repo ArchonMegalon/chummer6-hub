@@ -396,6 +396,13 @@ public sealed class ChronicleStudioTests
         Assert.Contains("approve_external_send", view, StringComparison.Ordinal);
         Assert.Contains("spoilerReviewConfirmed", controller, StringComparison.Ordinal);
         Assert.DoesNotContain("approve_handoff", view, StringComparison.Ordinal);
+        Assert.DoesNotContain("AIWriteBook", view, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("publish automatically", view, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Make available to players", view, StringComparison.Ordinal);
+        Assert.Contains("Approve GM copy", view, StringComparison.Ordinal);
+        Assert.Contains("<strong>New chronicle</strong>", view, StringComparison.Ordinal);
+        Assert.Contains("<strong>GM only</strong>", view, StringComparison.Ordinal);
+        Assert.Contains("<strong>Player safe</strong>", view, StringComparison.Ordinal);
         Assert.Contains("string projectMeta = Model.CanManage", view, StringComparison.Ordinal);
         Assert.Contains("project.ExportFormat?.ToUpperInvariant()", view, StringComparison.Ordinal);
     }

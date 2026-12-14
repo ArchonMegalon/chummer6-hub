@@ -92,6 +92,13 @@
                 </details>
             }
         </div>
+        @if (Model.CanManage)
+        {
+            <p class="minimal-caption">
+                Choose <strong>New chronicle</strong> to turn your session notes into a recap, a season chronicle, or a world guide.
+                Use <strong>GM only</strong> for private notes. For a <strong>Player safe</strong> recap, leave out secrets and spoilers.
+            </p>
+        }
         @if (Model.ChronicleProjects.Count == 0)
         {
             <p class="minimal-empty">No chronicles yet.</p>
@@ -105,11 +112,15 @@
                     string packetDigest = string.IsNullOrWhiteSpace(project.SourcePacketSha256)
                         ? "pending"
                         : project.SourcePacketSha256[..Math.Min(8, project.SourcePacketSha256.Length)];
+                    bool forPlayers = string.Equals(project.Audience, "player_safe", StringComparison.OrdinalIgnoreCase);
+                    string statusLabel = project.Status == "publication_approved"
+                        ? (forPlayers ? "Available to players" : "GM copy approved")
+                        : project.Status.Replace('_', ' ');
                     string projectMeta = Model.CanManage
                         ? $"{project.BookKind.Replace('_', ' ')} · {project.Audience.Replace('_', ' ')} · v{project.SourcePacketVersion} · {packetDigest} · about {project.EstimatedCredits} credits"
                         : $"{project.BookKind.Replace('_', ' ')} · {project.ExportFormat?.ToUpperInvariant()} artifact";
                     <article class="minimal-lane-card">
-                        <span class="tag">@project.Status.Replace('_', ' ')</span>
+                        <span class="tag">@statusLabel</span>
                         <h2>@project.Title</h2>
                         <p>@projectMeta</p>
                         <div class="minimal-actions">
@@ -192,7 +203,7 @@
                             {
                                 <form method="post" action="/groups/@Uri.EscapeDataString(Model.Group.GroupId)/chronicles/@Uri.EscapeDataString(project.ChronicleProjectId)/actions" class="minimal-form">
                                     @Html.AntiForgeryToken()<input name="action" type="hidden" value="approve_generation" />
-                                    <label>AIWriteBook project reference<input name="externalProjectRef" maxlength="256" required /></label>
+                                    <label>Book project reference<input name="externalProjectRef" maxlength="256" required /></label>
                                     <button class="button-like button-like--primary" type="submit">Approve generation</button>
                                 </form>
                             }
@@ -220,7 +231,7 @@
                             {
                                 <form method="post" action="/groups/@Uri.EscapeDataString(Model.Group.GroupId)/chronicles/@Uri.EscapeDataString(project.ChronicleProjectId)/actions">
                                     @Html.AntiForgeryToken()<input name="action" type="hidden" value="approve_publication" />
-                                    <button class="button-like button-like--primary" type="submit">Approve publication</button>
+                                    <button class="button-like button-like--primary" type="submit">@(forPlayers ? "Make available to players" : "Approve GM copy")</button>
                                 </form>
                             }
                             else if (project.Status == "publication_approved")
@@ -241,10 +252,6 @@
                     </article>
                 }
             </div>
-        }
-        @if (Model.CanManage)
-        {
-            <p class="minimal-caption">AIWriteBook stays operator-run. Chummer does not upload, spend credits, or publish automatically.</p>
         }
     </section>
 }
