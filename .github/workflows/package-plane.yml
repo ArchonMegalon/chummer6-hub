@@ -186,7 +186,9 @@ jobs:
           retention-days: 30
 
   release-fallback-macos:
-    runs-on: macos-latest
+    # The release fallback runs shell and Python checks on native macOS.
+    # Split the hosted queues so PRs use Intel and main keeps Apple Silicon.
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 20
     steps:
       - name: Check out exact source
