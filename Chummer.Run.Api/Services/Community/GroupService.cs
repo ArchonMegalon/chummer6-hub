@@ -9,7 +9,7 @@ namespace Chummer.Run.Api.Services.Community;
 
 public sealed record GroupAccessView(GroupDto Group, GroupMembershipDto Membership, bool CanManage);
 
-public sealed class GroupService
+public sealed partial class GroupService
 {
     private static readonly IReadOnlySet<string> ChronicleBookKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -167,6 +167,7 @@ public sealed class GroupService
 
     public IReadOnlyList<JoinCodeDto> ListJoinCodes(string groupId, string subjectId)
     {
+        using var scope = _store.Enter();
         var requester = _accounts.EnsureUser(subjectId, subjectId);
         var group = RequireGroup(groupId);
         if (!CanIssueJoinCodes(group, requester.UserId))
@@ -526,6 +527,7 @@ public sealed class GroupService
 
     public JoinCodeDto RevokeJoinCode(string groupId, string code, string subjectId)
     {
+        using var scope = _store.Enter();
         var requester = _accounts.EnsureUser(subjectId, subjectId);
         var group = RequireGroup(groupId);
         if (!CanIssueJoinCodes(group, requester.UserId))
@@ -549,8 +551,9 @@ public sealed class GroupService
         }
     }
 
-    public JoinCodeDto CreateJoinCode(string groupId, CreateJoinCodeRequest request)
+    public JoinCodeDto CreateJoinCode(string groupId, CreateJoinCodeRequest request, string? expectedRevision = null)
     {
+        using var scope = _store.Enter();
         var requester = _accounts.EnsureUser(request.SubjectId, request.SubjectId);
         var group = RequireGroup(groupId);
         if (!CanIssueJoinCodes(group, requester.UserId))
@@ -582,10 +585,18 @@ public sealed class GroupService
         {
             MaxUses = maxUses
         };
-        using (_store.Enter())
+        var defaults = _store.RunnerBriefs.GetValueOrDefault(group.GroupId);
+        if (expectedRevision is not null && expectedRevision != (defaults?.Revision ?? ""))
+            throw new InvalidOperationException("Your group settings changed. Review them before creating a link.");
+        _store.JoinCodesByValue.Add(joinCode.Code, joinCode);
+        if (defaults is not null)
+            _store.RunnerBriefs.Add(joinCode.JoinCodeId, defaults);
+        try { _store.PersistLocked(); }
+        catch
         {
-            _store.JoinCodesByValue[joinCode.Code] = joinCode;
-            _store.PersistLocked();
+            _store.JoinCodesByValue.Remove(joinCode.Code);
+            _store.RunnerBriefs.Remove(joinCode.JoinCodeId);
+            throw;
         }
         return joinCode;
     }
@@ -601,7 +612,7 @@ public sealed class GroupService
                 throw new KeyNotFoundException($"Unknown join code: {code}");
             }
 
-            if (joinCode.ExpiresAtUtc is { } expiresAt && expiresAt < DateTimeOffset.UtcNow)
+            if (joinCode.ExpiresAtUtc is { } expiresAt && expiresAt <= DateTimeOffset.UtcNow)
             {
                 throw new InvalidOperationException("join code has expired.");
             }
@@ -629,6 +640,10 @@ public sealed class GroupService
                 return group;
             }
 
+            var brief = _store.RunnerBriefs.GetValueOrDefault(joinCode.JoinCodeId);
+            if (!string.Equals(brief?.Revision ?? "", request.ReviewedBriefRevision ?? "", StringComparison.Ordinal))
+                throw new InvalidOperationException("The GM changed this invite. Review the new runner settings before joining.");
+            GroupDto beforeJoin = group;
             DateTimeOffset joinedAt = DateTimeOffset.UtcNow;
             var runnerTicket = new RunnerTicketDto(
                 RunnerTicketId: AccountService.NewId("rnt"),
@@ -664,8 +679,19 @@ public sealed class GroupService
             _store.GroupsById[group.GroupId] = group;
             _store.RunnerTicketsById[runnerTicket.RunnerTicketId] = runnerTicket;
             _store.JoinCodesByValue[code] = joinCode with { Uses = joinCode.Uses + 1 };
-            UpdateUserGroupsLocked(user.UserId);
-            _store.PersistLocked();
+            if (brief is not null) _store.RunnerBriefs.Add(runnerTicket.RunnerTicketId, brief);
+            // UpdateGroupMemberships persists the entire store in this same scope.
+            var priorUser = _store.UsersById[user.UserId];
+            try { UpdateUserGroupsLocked(user.UserId); }
+            catch
+            {
+                _store.UsersById[user.UserId] = priorUser;
+                _store.GroupsById[group.GroupId] = beforeJoin;
+                _store.JoinCodesByValue[code] = joinCode;
+                _store.RunnerTicketsById.Remove(runnerTicket.RunnerTicketId);
+                _store.RunnerBriefs.Remove(runnerTicket.RunnerTicketId);
+                throw;
+            }
             return group;
         }
     }
@@ -683,7 +709,21 @@ public sealed class GroupService
         }
     }
 
-    public RunnerDossierProjection CreateRunner(CreateRunnerRequest request)
+    public RunnerDossierProjection CreateRunnerForInvite(string code, string? reviewedBriefRevision, CreateRunnerRequest request)
+    {
+        using var scope = _store.Enter();
+        var invite = GetJoinCode(code);
+        if (invite is null || !Open(invite, DateTimeOffset.UtcNow))
+            throw new InvalidOperationException("Ask the GM for a new invite link.");
+        var brief = _store.RunnerBriefs.GetValueOrDefault(invite.JoinCodeId);
+        if ((brief?.Revision ?? "") != (reviewedBriefRevision ?? ""))
+            throw new InvalidOperationException("The GM changed this invite. Review it before creating your runner.");
+        return CreateRunner(request, brief?.Edition);
+    }
+
+    public RunnerDossierProjection CreateRunner(CreateRunnerRequest request) => CreateRunner(request, null);
+
+    private RunnerDossierProjection CreateRunner(CreateRunnerRequest request, string? edition)
     {
         var user = _accounts.EnsureUser(request.SubjectId, request.SubjectId);
         string handle = Limit(AccountService.NormalizeRequired(request.RunnerHandle, nameof(request.RunnerHandle)), 64, nameof(request.RunnerHandle));
@@ -714,9 +754,9 @@ public sealed class GroupService
                 RuleEnvironment: new RuleEnvironmentRef(
                     EnvironmentId: AccountService.NewId("ruleenv"),
                     OwnerScope: "person",
-                    CompatibilityFingerprint: "sr6.preview.v1",
+                    CompatibilityFingerprint: edition == "sr5" ? "sr5.preview.v1" : "sr6.preview.v1",
                     ApprovalState: "self_service",
-                    SourcePacks: ["shadowrun-6e-core@current"],
+                    SourcePacks: edition == "sr5" ? ["shadowrun-5e-core@current"] : ["shadowrun-6e-core@current"],
                     HouseRulePacks: [],
                     OptionToggles: ["explain_everywhere", "campaign_continuity"]),
                 LatestContinuity: new ContinuitySnapshotRef(

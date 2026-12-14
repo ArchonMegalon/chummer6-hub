@@ -1,0 +1,39 @@
+@model Chummer.Run.Api.Services.Community.GroupRunnerBrief
+<article class="minimal-lane-card">
+    <span class="tag">@Model.Edition.ToUpperInvariant()</span>
+    <h2>Runner settings from your GM</h2>
+    @if (Model.Metatype is not null)
+    {
+        <p><strong>@(Model.MetatypeRequired ? "Required metatype" : "Suggested metatype")</strong> @Model.Metatype</p>
+    }
+    @if (Model.OriginPrompt is not null)
+    {
+        <h3>Origin Dossier prompt</h3>
+        <p>@Model.OriginPrompt</p>
+    }
+    @if (Model.BonusKarma > 0 || Model.BonusNuyen > 0 || Model.ExtraQuality || Model.RestrictedWareException || Model.Gear is not null || Model.OtherGrants is not null)
+    {
+        <h3>Creation grants and requirements</h3>
+        <ul>
+            @if (Model.BonusKarma > 0) { <li>+@Model.BonusKarma Karma</li> }
+            @if (Model.BonusNuyen > 0) { <li>+@Model.BonusNuyen.ToString("N0") ¥</li> }
+            @if (Model.ExtraQuality) { <li>One extra quality</li> }
+            @if (Model.RestrictedWareException) { <li>One restricted ware exception</li> }
+            @if (Model.Gear is not null) { <li>Starting gear — @Model.Gear</li> }
+            @if (Model.OtherGrants is not null) { <li>@Model.OtherGrants</li> }
+        </ul>
+    }
+    @if (Model.RuleAmendments is not null || Model.AmendFileName is not null)
+    {
+        <h3>Rule amendments</h3>
+        @if (Model.RuleAmendments is not null) { <p>@Model.RuleAmendments</p> }
+        @if (Model.AmendFileName is not null)
+        {
+            <details class="minimal-disclosure">
+                <summary>Review @Model.AmendFileName</summary>
+                <textarea rows="6" readonly aria-label="Amendment XML">@Model.AmendXml</textarea>
+            </details>
+        }
+    }
+    <p class="minimal-caption">Joining saves these choices with your runner ticket. Review grants and amendments in character creation before applying them to your sheet.</p>
+</article>

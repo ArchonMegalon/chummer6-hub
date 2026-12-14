@@ -1,3 +1,4 @@
+using Chummer.Run.Api.Services.Community;
 using Chummer.Campaign.Contracts;
 using Chummer.Run.Contracts.Community;
 
@@ -16,7 +17,10 @@ public sealed record GroupDetailPageViewModel(
     IReadOnlyList<JoinCodeDto> JoinCodes,
     IReadOnlyList<ChronicleProjectDto> ChronicleProjects,
     bool CanManage,
-    string? Notice);
+    string? Notice,
+    IReadOnlyDictionary<string, GroupRunnerBrief> ManagerBriefs,
+    GroupRunnerBrief? AcceptedBrief,
+    GroupMembershipDto Membership);
 
 public sealed record GroupJoinPageViewModel(
     SiteChromeViewModel Chrome,
@@ -24,4 +28,8 @@ public sealed record GroupJoinPageViewModel(
     JoinCodeDto Invite,
     IReadOnlyList<RunnerDossierProjection> Runners,
     string? SelectedDossierId,
-    string? Notice);
+    string? Notice,
+    GroupRunnerBrief? InviteBrief);
+
+public sealed record GroupBriefEditorModel(string GroupId, string? InviteCode, GroupRunnerBrief Brief);
+public sealed record GroupOriginPreviewModel(SiteChromeViewModel Chrome, string GroupPath, OriginDossierFirstPartyDocumentProjection Preview);

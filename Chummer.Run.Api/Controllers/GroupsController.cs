@@ -57,6 +57,7 @@ public sealed class GroupsController : Controller
 
     [HttpGet("/groups/{groupId}")]
     [Produces("text/html")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> GroupPage(
         [FromRoute] string groupId,
         [FromQuery] string? notice,
@@ -66,14 +67,15 @@ public sealed class GroupsController : Controller
         try
         {
             var subject = await _identity.RequireSubjectAsync(Request, cancellationToken);
-            GroupDto? group = _groups.ListGroupsForUser(subject.SubjectId)
-                .FirstOrDefault(item => string.Equals(item.GroupId, groupId, StringComparison.OrdinalIgnoreCase));
-            if (group is null)
+            var access = _groups.ListGroupAccessForUser(subject.SubjectId)
+                .FirstOrDefault(item => string.Equals(item.Group.GroupId, groupId, StringComparison.OrdinalIgnoreCase));
+            if (access is null)
             {
                 return NotFound();
             }
 
-            bool canManage = _groups.CanManageGroupForSubject(group.GroupId, subject.SubjectId);
+            GroupDto group = access.Group;
+            bool canManage = access.CanManage;
             IReadOnlyList<JoinCodeDto> joinCodes = canManage
                 ? _groups.ListJoinCodes(group.GroupId, subject.SubjectId).Select(WithInviteUrl).ToArray()
                 : [];
@@ -84,7 +86,10 @@ public sealed class GroupsController : Controller
                 JoinCodes: joinCodes,
                 ChronicleProjects: _groups.ListChronicleProjects(group.GroupId, subject.SubjectId),
                 CanManage: canManage,
-                Notice: notice));
+                Notice: notice,
+                ManagerBriefs: canManage ? _groups.GetManagerBriefs(groupId, subject.SubjectId) : new Dictionary<string, GroupRunnerBrief>(),
+                AcceptedBrief: _groups.GetAcceptedBrief(groupId, subject.SubjectId),
+                Membership: access.Membership));
         }
         catch (HubRequestAuthException ex) when (ex.StatusCode is StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden)
         {
@@ -94,6 +99,7 @@ public sealed class GroupsController : Controller
 
     [HttpGet("/groups/join/{code}")]
     [Produces("text/html")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> JoinPage(
         [FromRoute] string code,
         [FromQuery] string? dossierId,
@@ -118,7 +124,8 @@ public sealed class GroupsController : Controller
                 Invite: WithInviteUrl(invite),
                 Runners: _groups.ListOwnedRunners(subject.SubjectId),
                 SelectedDossierId: dossierId,
-                Notice: notice));
+                Notice: notice,
+                InviteBrief: _groups.GetInviteBrief(code)));
         }
         catch (HubRequestAuthException ex) when (ex.StatusCode is StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden)
         {
@@ -372,9 +379,129 @@ public sealed class GroupsController : Controller
         }
     }
 
+    [HttpPost("/groups/{groupId}/runner-settings")]
+    [HttpPost("/groups/{groupId}/invites/{inviteCode}/runner-settings")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(1024 * 1024)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> SaveRunnerSettings(
+        [FromRoute] string groupId,
+        [FromRoute] string? inviteCode,
+        [FromForm] GroupRunnerBrief brief,
+        IFormFile? amendFile,
+        CancellationToken cancellationToken)
+    {
+        string path = $"/groups/{Uri.EscapeDataString(groupId)}";
+        try
+        {
+            var subject = await _identity.RequireFreshSubjectAsync(Request, cancellationToken);
+            if (amendFile is not null)
+            {
+                if (amendFile.Length is 0 or > 65536)
+                    throw new ArgumentException("Choose a nonempty XML file up to 64 KiB.");
+                using var reader = new StreamReader(amendFile.OpenReadStream(), new System.Text.UTF8Encoding(false, true),
+                    detectEncodingFromByteOrderMarks: false);
+                string xml;
+                try { xml = await reader.ReadToEndAsync(cancellationToken); }
+                catch (System.Text.DecoderFallbackException) { throw new ArgumentException("Save the amendment in UTF-8 and try again."); }
+                brief = brief with { AmendFileName = amendFile.FileName, AmendXml = xml.TrimStart('\uFEFF') };
+            }
+            _groups.SaveRunnerBrief(groupId, subject.SubjectId, inviteCode, brief);
+            string notice = inviteCode is null
+                ? "Saved. New invite links will include these settings."
+                : "Saved for this link. Players who already joined keep their original settings.";
+            return Redirect($"{path}?notice={Uri.EscapeDataString(notice)}#invite-heading");
+        }
+        catch (HubRequestAuthException ex)
+        {
+            return StatusCode(ex.StatusCode);
+        }
+        catch (CommunityAccessDeniedException) { return StatusCode(StatusCodes.Status403Forbidden); }
+        catch (KeyNotFoundException) { return NotFound(); }
+        catch (InvalidOperationException ex)
+        {
+            return Redirect($"{path}?notice={Uri.EscapeDataString(ex.Message)}#invite-heading");
+        }
+        catch (ArgumentException ex)
+        {
+            // Keep the submitted values only for this response and only for the authorized editor.
+            ViewData["RejectedBrief"] = brief;
+            ViewData["RejectedInvite"] = inviteCode ?? "";
+            return await GroupPage(groupId, ex.Message, cancellationToken);
+        }
+    }
+
+    [HttpGet("invites/{code}/runner-settings")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> PreviewInviteSettings([FromRoute] string code, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _identity.RequireSubjectAsync(Request, cancellationToken);
+            return _groups.GetInviteBrief(code) is { } brief ? Ok(brief) : NotFound();
+        }
+        catch (HubRequestAuthException ex) { return StatusCode(ex.StatusCode); }
+    }
+
+    [HttpGet("{groupId}/my-runner-settings")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> MyRunnerSettings([FromRoute] string groupId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var subject = await _identity.RequireSubjectAsync(Request, cancellationToken);
+            return _groups.GetAcceptedBrief(groupId, subject.SubjectId) is { } brief ? Ok(brief) : NotFound();
+        }
+        catch (HubRequestAuthException ex) { return StatusCode(ex.StatusCode); }
+        catch (Exception ex) when (ex is KeyNotFoundException or CommunityAccessDeniedException) { return NotFound(); }
+    }
+
+    [HttpGet("/groups/{groupId}/my-amendment")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> DownloadMyAmendment([FromRoute] string groupId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var subject = await _identity.RequireSubjectAsync(Request, cancellationToken);
+            var brief = _groups.GetAcceptedBrief(groupId, subject.SubjectId);
+            if (brief is not { AmendFileName: not null, AmendXml: not null }) return NotFound();
+            Response.Headers["X-Content-Type-Options"] = "nosniff";
+            return File(System.Text.Encoding.UTF8.GetBytes(brief.AmendXml), "application/octet-stream", brief.AmendFileName);
+        }
+        catch (HubRequestAuthException ex) { return StatusCode(ex.StatusCode); }
+        catch (Exception ex) when (ex is KeyNotFoundException or CommunityAccessDeniedException) { return NotFound(); }
+    }
+
+    [HttpPost("/groups/{groupId}/my-origin-preview")]
+    [Consumes("application/x-www-form-urlencoded")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> PreviewMyOrigin(
+        [FromRoute] string groupId, [FromForm] string revision, [FromForm] string ticketId,
+        [FromForm] bool ownerApproved, [FromForm] string? playerNote,
+        [FromServices] OriginDossierFirstPartyDocumentService documents, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var subject = await _identity.RequireFreshSubjectAsync(Request, cancellationToken);
+            var input = _groups.ReviewOriginBrief(groupId, subject.SubjectId, ticketId, revision, ownerApproved, playerNote);
+            var preview = documents.Preview(input.UserId, subject.SubjectId, input.DossierId, input.Request);
+            string path = $"/groups/{Uri.EscapeDataString(groupId)}";
+            return View("~/Views/Groups/OriginPreview.cshtml", new GroupOriginPreviewModel(
+                BuildChrome(preview.Title, "Private Origin Dossier preview.", path, subject.DisplayName ?? subject.SubjectId, subject.Email),
+                path, preview));
+        }
+        catch (HubRequestAuthException ex) { return StatusCode(ex.StatusCode); }
+        catch (Exception ex) when (ex is KeyNotFoundException or CommunityAccessDeniedException) { return NotFound(); }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or InvalidDataException)
+        {
+            return Conflict("Could not prepare this private draft. Review your runner and the invitation settings again.");
+        }
+    }
+
     [HttpPost("/groups/{groupId}/invites")]
     [Consumes("application/x-www-form-urlencoded")]
-    public async Task<IActionResult> CreateInviteFromPage([FromRoute] string groupId, CancellationToken cancellationToken)
+    public async Task<IActionResult> CreateInviteFromPage([FromRoute] string groupId, CancellationToken cancellationToken,
+        [FromForm] bool personal = false, [FromForm] string? defaultsRevision = null)
     {
         try
         {
@@ -383,7 +510,7 @@ public sealed class GroupsController : Controller
                 SubjectId: subject.SubjectId,
                 Role: "member",
                 Ttl: TimeSpan.FromDays(7),
-                MaxUses: 25));
+                MaxUses: personal ? 1 : 25), defaultsRevision ?? "");
             return Redirect($"/groups/{Uri.EscapeDataString(groupId)}");
         }
         catch (HubRequestAuthException ex) when (ex.StatusCode is StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden)
@@ -424,13 +551,14 @@ public sealed class GroupsController : Controller
     public async Task<IActionResult> CreateRunnerFromJoinPage(
         [FromRoute] string code,
         [FromForm] string runnerHandle,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromForm] string? reviewedBriefRevision = null)
     {
         string joinPath = $"/groups/join/{Uri.EscapeDataString(code)}";
         try
         {
             var subject = await _identity.RequireSubjectAsync(Request, cancellationToken);
-            var runner = _groups.CreateRunner(new CreateRunnerRequest(subject.SubjectId, runnerHandle, runnerHandle));
+            var runner = _groups.CreateRunnerForInvite(code, reviewedBriefRevision, new CreateRunnerRequest(subject.SubjectId, runnerHandle, runnerHandle));
             return Redirect($"{joinPath}?dossierId={Uri.EscapeDataString(runner.DossierId)}");
         }
         catch (HubRequestAuthException ex) when (ex.StatusCode is StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden)
@@ -448,13 +576,14 @@ public sealed class GroupsController : Controller
     public async Task<IActionResult> JoinFromPage(
         [FromRoute] string code,
         [FromForm] string dossierId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromForm] string? reviewedBriefRevision = null)
     {
         string joinPath = $"/groups/join/{Uri.EscapeDataString(code)}";
         try
         {
             var subject = await _identity.RequireSubjectAsync(Request, cancellationToken);
-            GroupDto group = _groups.JoinGroup(new JoinGroupByCodeRequest(subject.SubjectId, code, dossierId));
+            GroupDto group = _groups.JoinGroup(new JoinGroupByCodeRequest(subject.SubjectId, code, dossierId) { ReviewedBriefRevision = reviewedBriefRevision });
             return Redirect($"/groups/{Uri.EscapeDataString(group.GroupId)}");
         }
         catch (HubRequestAuthException ex) when (ex.StatusCode is StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden)

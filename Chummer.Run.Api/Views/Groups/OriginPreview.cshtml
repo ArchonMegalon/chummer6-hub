@@ -1,0 +1,16 @@
+@model GroupOriginPreviewModel
+@{
+    ViewData["Title"] = Model.Preview.Title;
+    ViewData["Chrome"] = Model.Chrome;
+    ViewData["SurfaceClass"] = "surface-account surface-minimal surface-groups";
+}
+<section class="minimal-section">
+    <p class="eyebrow">Private draft</p>
+    <h1>@Model.Preview.Title</h1>
+    <p>Review your GM’s notes alongside your own background. Only you can see this draft. Your character sheet is unchanged.</p>
+    <label>Origin Dossier draft<textarea id="origin-draft" rows="16" readonly>@Model.Preview.Markdown</textarea></label>
+    <div class="minimal-actions">
+        <button type="button" class="button-like button-like--primary" data-copy-input="origin-draft">Copy draft</button>
+        <a class="button-like button-like--ghost" href="@Model.GroupPath">Back to group</a>
+    </div>
+</section>

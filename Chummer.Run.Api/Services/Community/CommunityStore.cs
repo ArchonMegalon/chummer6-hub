@@ -27,6 +27,8 @@ public sealed class CommunityStore : IDisposable
     // v3 retains invitation failure windows across replicas/restarts. Older
     // writers must reject this envelope instead of dropping admission state.
     private const string PrimarySchema = "chummer.hub.community-primary/v3";
+    // A v3 writer must never erase the settings on a live or accepted invite.
+    private const string BriefSchema = "chummer.hub.community-primary/v4";
     private const int MaximumPrimaryBytes = 16 * 1024 * 1024;
     private sealed record PrimaryEnvelope(string Schema, CommunityStoreSnapshot Snapshot);
     private readonly ILogger<CommunityStore> _logger;
@@ -111,7 +113,8 @@ public sealed class CommunityStore : IDisposable
             {
                 if (head.Bytes.Length > MaximumPrimaryBytes) throw new InvalidDataException("Community primary state is oversized.");
                 var envelope = JsonSerializer.Deserialize<PrimaryEnvelope>(head.Bytes, _jsonOptions);
-                if (envelope is not { Schema: PrimarySchema, Snapshot: not null })
+                if (envelope is not { Schema: PrimarySchema or BriefSchema, Snapshot: not null }
+                    || (envelope.Schema == BriefSchema) != (envelope.Snapshot.RunnerBriefs is { Count: > 0 }))
                     throw new InvalidDataException("Community primary schema is invalid.");
                 snapshot = envelope.Snapshot;
                 ValidatePrimarySnapshot(snapshot);
@@ -172,6 +175,7 @@ public sealed class CommunityStore : IDisposable
     public Dictionary<string, string> UserIdBySubjectId { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, GroupDto> GroupsById { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, JoinCodeDto> JoinCodesByValue { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal Dictionary<string, GroupRunnerBrief> RunnerBriefs { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, RunnerTicketDto> RunnerTicketsById { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ChronicleProjectDto> ChronicleProjectsById { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, BoostCampaignDto> CampaignsById { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -464,7 +468,7 @@ public sealed class CommunityStore : IDisposable
         if (_primary is not null)
         {
             ValidatePrimarySnapshot(snapshot);
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new PrimaryEnvelope(PrimarySchema, snapshot), _jsonOptions);
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new PrimaryEnvelope(RunnerBriefs.Count == 0 ? PrimarySchema : BriefSchema, snapshot), _jsonOptions);
             TeableRevisionStore.Head? written = null;
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             try
@@ -624,6 +628,10 @@ public sealed class CommunityStore : IDisposable
             PlayExchanges: PlayExchangesById.Values.OrderBy(static item => item.ExchangeId, StringComparer.OrdinalIgnoreCase).ToArray(),
             PlayGrants: PlayGrantsById.Values.OrderBy(static item => item.GrantId, StringComparer.OrdinalIgnoreCase).ToArray(),
             PlayAuthorizationTimeHighWaterUtc: PlayAuthorizationTimeHighWaterUtc,
+            RunnerBriefs: RunnerBriefs.Count == 0 ? null : RunnerBriefs
+                .GroupBy(static item => item.Value)
+                .Select(static items => new RunnerBriefSnapshot(items.Key, items.Select(item => item.Key).Order(StringComparer.Ordinal).ToArray()))
+                .OrderBy(static row => row.Brief.Revision, StringComparer.Ordinal).ToArray(),
             RunnerTickets: RunnerTicketsById.Values
                 .OrderBy(static ticket => ticket.RunnerTicketId, StringComparer.OrdinalIgnoreCase)
                 .ToArray(),
@@ -769,6 +777,11 @@ public sealed class CommunityStore : IDisposable
         GroupsById.Clear();
         JoinCodesByValue.Clear();
         RunnerTicketsById.Clear();
+        RunnerBriefs.Clear();
+        foreach (var binding in snapshot.RunnerBriefs ?? [])
+        {
+            foreach (string slot in binding.Slots) RunnerBriefs.Add(slot, binding.Brief);
+        }
         ChronicleProjectsById.Clear();
         CampaignsById.Clear();
         BoostCodesByValue.Clear();
@@ -1192,7 +1205,8 @@ internal sealed record CommunityStoreSnapshot(
     IReadOnlyList<CampaignGmAuthorityIdempotencyState>? CampaignGmAuthorityCommands = null,
     IReadOnlyList<CampaignTeardownIdempotencyState>? CampaignTeardowns = null,
     HubArtifactStoreBackupPackage? CampaignArtifactRegistry = null,
-    IReadOnlyDictionary<string, CampaignInviteAttemptWindow>? CampaignInviteAttempts = null);
+    IReadOnlyDictionary<string, CampaignInviteAttemptWindow>? CampaignInviteAttempts = null,
+    IReadOnlyList<RunnerBriefSnapshot>? RunnerBriefs = null);
 
 internal sealed record CampaignCollaborationTransactionSnapshot(
     IReadOnlyList<HubUserDto> Users,
