@@ -274,6 +274,19 @@ public sealed class IdentityAccessService : IIdentityAccessService
                 throw new KeyNotFoundException("Unknown or expired email entry ticket.");
             }
 
+            // Only the recipient of this particular challenge was verified. An
+            // unrelated profile address must never acquire verified status.
+            if ((request.RecoveryOnly && ticket.NextPath?.StartsWith(
+                    "/auth/email/link/callback?token=", StringComparison.Ordinal) != true)
+                || (request.ExpectedEmail is not null &&
+                 !string.Equals(ticket.Email, request.ExpectedEmail.Trim(), StringComparison.OrdinalIgnoreCase))
+                || !string.Equals(ticket.SubjectId, IdentitySubjectDerivation.FromEmail(ticket.Email), StringComparison.Ordinal)
+                || (_subjects.TryGetValue(ticket.SubjectId, out var existing)
+                    && !string.IsNullOrWhiteSpace(existing.Email)
+                    && !string.Equals(existing.Email, ticket.Email, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new KeyNotFoundException("Unknown or expired email entry ticket.");
+            }
             _emailTicketsByHash.Remove(ticketHash);
             var session = IssueSessionLocked(new IdentitySessionIssueRequest(
                 SubjectId: ticket.SubjectId,
@@ -282,7 +295,7 @@ public sealed class IdentityAccessService : IIdentityAccessService
                 RequestedRoles: new[] { "player" }), preserveExistingSubject: true);
             // IssueSessionLocked committed ticket consumption and session issue
             // together. A second commit could fail after the first was durable.
-            return session;
+            return session with { Email = ticket.Email, EmailSignInNextPath = ticket.NextPath };
         }
     }
 

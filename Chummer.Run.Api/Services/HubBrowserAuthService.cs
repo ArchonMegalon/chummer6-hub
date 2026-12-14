@@ -86,17 +86,17 @@ public sealed class HubBrowserAuthService
                 cancellationToken),
             operation: "email-start",
             publicMessage: "Email sign-in is unavailable right now. Try again later.",
-            cancellationToken);
+            cancellationToken, maxAttempts: 1);
 
-    public async Task<IdentitySessionIssueResponse> CompleteEmailEntryAsync(string ticketId, CancellationToken cancellationToken)
+    public async Task<IdentitySessionIssueResponse> CompleteEmailEntryAsync(string ticketId, CancellationToken cancellationToken, string? expectedEmail = null, bool recoveryOnly = false)
         => await SendAndReadAsync<IdentitySessionIssueResponse>(
             () => _httpClient.PostAsJsonAsync(
                 $"{BaseUrl}/api/v1/identity/email/complete",
-                new EmailAuthCompleteRequest(ticketId),
+                new EmailAuthCompleteRequest(ticketId) { ExpectedEmail = expectedEmail, RecoveryOnly = recoveryOnly },
                 cancellationToken),
             operation: "email-complete",
             publicMessage: "Email sign-in could not be completed right now. Start from the latest Chummer email and try again.",
-            cancellationToken);
+            cancellationToken, maxAttempts: 1);
 
     public async Task<IdentitySessionIssueResponse> IssueSessionAsync(
         string subjectId,

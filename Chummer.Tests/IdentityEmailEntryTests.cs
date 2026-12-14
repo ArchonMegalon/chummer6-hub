@@ -213,6 +213,31 @@ public sealed class IdentityEmailEntryTests : IDisposable
         Assert.DoesNotContain(mail.Tickets[0], File.ReadAllText(StorePath));
     }
 
+    [Fact]
+    public void Link_requires_the_recipient_and_uses_the_stored_destination_once()
+    {
+        var mail = new CapturingMail();
+        const string next = "/account?tab=devices";
+        Service(mail).StartEmailEntry(new(Email, "Runner", next));
+        string ticket = Assert.Single(mail.Tickets);
+        Assert.Throws<KeyNotFoundException>(() =>
+            Service(mail).CompleteEmailEntry(new(ticket) { ExpectedEmail = "someone-else@example.invalid" }));
+        Assert.Throws<KeyNotFoundException>(() =>
+            Service(mail).CompleteEmailEntry(new(ticket) { ExpectedEmail = Email, RecoveryOnly = true }));
+        var result = Service(mail).CompleteEmailEntry(new(ticket) { ExpectedEmail = Email.ToUpperInvariant() });
+        Assert.Equal(SubjectId, result.SubjectId);
+        Assert.Equal(Email, result.Email);
+        Assert.Equal(next, result.EmailSignInNextPath);
+        Assert.Throws<KeyNotFoundException>(() => Service(mail).CompleteEmailEntry(new(ticket) { ExpectedEmail = Email }));
+    }
+
+    [Theory]
+    [InlineData("a@example.invalid,b@example.invalid")]
+    [InlineData("Runner <one@example.invalid>")]
+    [InlineData("a@example.invalid\r\nBcc: other@example.invalid")]
+    public void Only_one_mailbox_can_receive_a_login_link(string input)
+        => Assert.False(EmailAuthStartRequest.IsSingleMailbox(input));
+
     private sealed class CapturingMail(string mode = "email_delivered") : IIdentityEmailDeliveryService
     {
         public List<string> Tickets { get; } = [];

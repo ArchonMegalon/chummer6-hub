@@ -2514,7 +2514,10 @@ public sealed record AuthPageViewModel(
     string GoogleStartHref,
     bool PlayReviewAccessAvailable,
     string? PlayReviewError,
-    PublicAccessPostureViewModel? AccessPosture = null);
+    PublicAccessPostureViewModel? AccessPosture = null,
+    string? DiscordStartHref = null,
+    string? FacebookStartHref = null,
+    bool SocialSignInFailed = false);
 
 public sealed record AuthMessagePageViewModel(
     SiteChromeViewModel Chrome,

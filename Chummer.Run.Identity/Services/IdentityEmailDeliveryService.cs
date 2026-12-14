@@ -310,7 +310,7 @@ public sealed class IdentityEmailDeliveryService : IIdentityEmailDeliveryService
     public IdentityEmailDeliveryResult DeliverMagicLink(string email, string displayName, string ticketId, string? nextPath, DateTimeOffset expiresAtUtc)
     {
         var normalizedEmail = email.Trim().ToLowerInvariant();
-        var message = BuildMagicLinkMessage(normalizedEmail, displayName, ticketId, nextPath, expiresAtUtc);
+        var message = BuildMagicLinkMessage(normalizedEmail, displayName, ticketId, expiresAtUtc);
         if (_primaryStore is not null)
             return DeliverPrimary(message);
         foreach (var transport in CreateTransportOrder())
@@ -535,9 +535,9 @@ public sealed class IdentityEmailDeliveryService : IIdentityEmailDeliveryService
             ReceivedAtUtc: receivedAtUtc);
     }
 
-    private IdentityEmailMessage BuildMagicLinkMessage(string email, string displayName, string ticketId, string? nextPath, DateTimeOffset expiresAtUtc)
+    private IdentityEmailMessage BuildMagicLinkMessage(string email, string displayName, string ticketId, DateTimeOffset expiresAtUtc)
     {
-        var callbackUrl = BuildCallbackUrl(ticketId, nextPath);
+        var callbackUrl = BuildCallbackUrl(ticketId);
         var fromEmail = ResolveFromEmail();
         if (string.IsNullOrWhiteSpace(fromEmail))
         {
@@ -557,8 +557,7 @@ public sealed class IdentityEmailDeliveryService : IIdentityEmailDeliveryService
             IdempotencyKey: BuildIdempotencyKey(ticketId),
             Meta: new Dictionary<string, string>(StringComparer.Ordinal)
             {
-                ["purpose"] = "magic_link",
-                ["next_path"] = string.IsNullOrWhiteSpace(nextPath) ? "/home" : nextPath.Trim()
+                ["purpose"] = "magic_link"
             });
     }
 
@@ -918,11 +917,11 @@ public sealed class IdentityEmailDeliveryService : IIdentityEmailDeliveryService
         }
     }
 
-    private string BuildCallbackUrl(string ticketId, string? nextPath)
+    private string BuildCallbackUrl(string ticketId)
     {
         var baseUrl = (_configuration["IDENTITY_PUBLIC_BASE_URL"] ?? "https://chummer.run").Trim().TrimEnd('/');
-        var next = string.IsNullOrWhiteSpace(nextPath) ? "/home" : nextPath.Trim();
-        return $"{baseUrl}/auth/email/callback?ticket={WebUtility.UrlEncode(ticketId)}&next={WebUtility.UrlEncode(next)}";
+        // The return destination belongs to the stored ticket, never to the mail provider.
+        return $"{baseUrl}/auth/email/callback?ticket={WebUtility.UrlEncode(ticketId)}";
     }
 
     private string? ResolveFromEmail()

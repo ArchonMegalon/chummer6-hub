@@ -106,7 +106,7 @@ public sealed class IdentityEmailDeliveryServiceTests
                 email: "runner@example.invalid",
                 displayName: "Runner Demo",
                 ticketId: "ticket-emailit-123",
-                nextPath: "/home",
+                nextPath: "/install/link?code=private-return-parameter",
                 expiresAtUtc: DateTimeOffset.Parse("2026-03-20T10:00:00Z"));
 
             Assert.True(delivered.Delivered);
@@ -124,7 +124,9 @@ public sealed class IdentityEmailDeliveryServiceTests
             JsonElement meta = json.RootElement.GetProperty("meta");
             Assert.False(meta.TryGetProperty("ticket_id", out _));
             Assert.Equal("magic_link", meta.GetProperty("purpose").GetString());
-            Assert.Equal("/home", meta.GetProperty("next_path").GetString());
+            Assert.False(meta.TryGetProperty("next_path", out _));
+            Assert.DoesNotContain("private-return-parameter", capturedBody);
+            Assert.Contains("/auth/email/callback?ticket=ticket-emailit-123", capturedBody);
         }
         finally
         {

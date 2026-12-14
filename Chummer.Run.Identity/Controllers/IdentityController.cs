@@ -50,7 +50,7 @@ public sealed class IdentityController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public ActionResult<EmailAuthStartResponse> StartEmailEntry([FromBody] EmailAuthStartRequest? request)
     {
-        if (request is null || string.IsNullOrWhiteSpace(request.Email))
+        if (request is null || !EmailAuthStartRequest.IsSingleMailbox(request.Email))
         {
             return BadRequest("email is required.");
         }
