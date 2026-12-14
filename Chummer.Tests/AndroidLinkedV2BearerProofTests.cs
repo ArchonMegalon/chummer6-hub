@@ -291,7 +291,7 @@ public sealed class AndroidLinkedV2BearerProofTests
         using CommunityStore community = fixture.CreateCommunityStore();
         var (groups, request, _) = SeedRunnerGrantReview(fixture, community);
         if (change == "no-agreement") request = request with { OwnerApproved = false };
-        if (change == "wrong-runner") request = request with { RunnerDossierId = groups.CreateRunner(new("subject-v2", "Rain")).DossierId };
+        if (change == "wrong-runner") request = request with { RunnerDossierId = groups.CreateRunner(new("subject-v2", "Storm")).DossierId };
         if (change == "wrong-ticket") request = request with { RunnerTicketId = "another-ticket" };
         if (change == "stale-brief") request = request with { BriefRevision = Guid.NewGuid().ToString("N") };
         if (change == "stale-revision") request = request with { ExpectedRemoteRevision = 2 };
@@ -457,7 +457,7 @@ public sealed class AndroidLinkedV2BearerProofTests
         var group = groups.CreateGroup(new("gm", "Other campaign"));
         var invite = groups.CreateJoinCode(group.GroupId, new("gm"));
         var brief = groups.SaveRunnerBrief(group.GroupId, "gm", invite.Code, RunnerGrantBrief());
-        var runner = groups.CreateRunner(new("subject-v2", "Rain"));
+        var runner = groups.CreateRunner(new("subject-v2", "Storm"));
         var joined = groups.JoinGroup(new("subject-v2", invite.Code, runner.DossierId) { ReviewedBriefRevision = brief.Revision });
         Assert.Equal(409, Assert.IsType<ObjectResult>(await SendRunnerGrantReviewAsync(fixture, groups, request with
             { GroupId = group.GroupId, RunnerTicketId = joined.Memberships.Single(m => m.RunnerDossierId == runner.DossierId).RunnerTicketId!,
