@@ -167,6 +167,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     }
 });
 
+HubSocialSignIn.Register(builder.Services, builder.Configuration);
 var app = builder.Build();
 var playReviewAccess = app.Services.GetRequiredService<PlayReviewAccessService>();
 if (playReviewAccess.Enabled)
@@ -418,6 +419,12 @@ app.UseWhen(
     }));
 
 app.UseWebSockets();
+HubSocialSignIn.Map(app);
+if (HubSocialSignIn.IsConfigured(app.Configuration, "discord")
+    || HubSocialSignIn.IsConfigured(app.Configuration, "facebook"))
+{
+    app.UseAuthentication();
+}
 app.UseAuthorization();
 // Registry's explicit control policy authenticates even AllowAnonymous actions.
 // Resolve account ownership after it, and only on the public read endpoints.

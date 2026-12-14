@@ -44,6 +44,18 @@
             <a class="button-like @(Model.EmailEntryEnabled ? "button-like--secondary" : "button-like--primary") auth-panel__primary" href="@Model.GoogleStartHref">Continue with Google</a>
         }
 
+        @if (Model.DiscordStartHref is not null)
+        {
+            <a class="button-like button-like--secondary auth-panel__primary" href="@Model.DiscordStartHref">Continue with Discord</a>
+        }
+        @if (Model.FacebookStartHref is not null)
+        {
+            <a class="button-like button-like--secondary auth-panel__primary" href="@Model.FacebookStartHref">Continue with Facebook</a>
+        }
+        @if (Model.SocialSignInFailed)
+        {
+            <p class="auth-panel__hint" role="alert">Sign-in didn’t finish. Please try again or choose another method.</p>
+        }
         @if (Model.PlayReviewAccessAvailable)
         {
             <div class="auth-divider"><span>Play review</span></div>

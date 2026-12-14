@@ -317,16 +317,17 @@ public sealed class HubBrowserAuthServiceTests
     [InlineData("status")]
     [InlineData("transport")]
     [InlineData("timeout")]
-    public async Task StartEmailEntryAsyncRetainsExistingTransientRetries(string failureKind)
+    public async Task EmailEntryDoesNotRepeatDispatchOrRedemptionAfterUncertainResponse(string failureKind)
     {
         int emailRequests = 0;
+        string endpoint = "start";
         EmailAuthStartResponse expected = new(
             "ticket-1", "subject.email", "runner@example.com", "Runner Prime", "/home",
             DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(10), "preview", "test");
         using var handler = new StubHttpMessageHandler((request, _) =>
         {
             Assert.Equal(HttpMethod.Post, request.Method);
-            Assert.Equal("http://identity.test/api/v1/identity/email/start", request.RequestUri?.AbsoluteUri);
+            Assert.Equal($"http://identity.test/api/v1/identity/email/{endpoint}", request.RequestUri?.AbsoluteUri);
             if (Interlocked.Increment(ref emailRequests) == 1)
             {
                 return failureKind switch
@@ -343,11 +344,15 @@ public sealed class HubBrowserAuthServiceTests
         using var client = new HttpClient(handler);
         HubBrowserAuthService browserAuth = CreateBrowserAuth(client);
 
-        EmailAuthStartResponse result = await browserAuth.StartEmailEntryAsync(
-            expected.Email, expected.DisplayName, expected.NextPath, CancellationToken.None);
+        await Assert.ThrowsAnyAsync<HubBrowserAuthUnavailableException>(
+            () => browserAuth.StartEmailEntryAsync(expected.Email, expected.DisplayName, expected.NextPath, CancellationToken.None));
+        Assert.Equal(1, emailRequests);
 
-        Assert.Equal(expected, result);
-        Assert.Equal(2, emailRequests);
+        endpoint = "complete";
+        emailRequests = 0;
+        await Assert.ThrowsAnyAsync<HubBrowserAuthUnavailableException>(
+            () => browserAuth.CompleteEmailEntryAsync("ticket-1", CancellationToken.None, expected.Email));
+        Assert.Equal(1, emailRequests);
     }
 
     private static HubBrowserAuthService CreateBrowserAuth(HttpClient client)
@@ -2726,7 +2731,8 @@ public sealed class HubGoogleAuthServiceTests
             Assert.Equal(1, tokenRequests);
             Assert.Equal(1, userInfoRequests);
             Assert.Equal(1, signingKeyRequests);
-            Assert.Equal(2, sessionRequests);
+            // Session issuance is a single POST even when its outcome is uncertain.
+            Assert.Equal(1, sessionRequests);
             Assert.Empty(store.LinkedIdentities);
         }
         finally

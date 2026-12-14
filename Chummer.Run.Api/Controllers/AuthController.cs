@@ -2,6 +2,7 @@ using Chummer.Run.Api.Services;
 using Chummer.Run.Api.Services.Community;
 using Chummer.Run.Api.ViewModels;
 using Chummer.Run.Contracts.Community;
+using Chummer.Run.Contracts.Identity;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -232,12 +233,16 @@ public sealed class AuthController : Controller
     [Produces("text/html")]
     public async Task<IActionResult> StartEmail([FromForm] string? email, [FromForm] string? displayName, [FromForm] string? next, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(email))
+        if (!EmailAuthStartRequest.IsSingleMailbox(email))
         {
-            return BadRequest("email is required.");
+            return BadRequest("Enter a single email address.");
         }
+        email = email!.Trim();
 
         var nextPath = HubBrowserAuthService.SanitizeNextPath(next);
+        // Only the authenticated Account Links flow creates recovery tickets.
+        if (nextPath.StartsWith("/auth/email/link/", StringComparison.OrdinalIgnoreCase))
+            return BadRequest("Start email verification from your account settings.");
         var nextTarget = DescribeNextTarget(nextPath);
         var emailEntryAvailability = ResolveEmailEntryAvailability();
         if (!emailEntryAvailability.Enabled)
@@ -291,6 +296,16 @@ public sealed class AuthController : Controller
                 secondaryHref: $"/login?next={Uri.EscapeDataString(nextPath)}");
         }
 
+        if (started.DeliveryMode == "email_start_rate_limited")
+        {
+            Response.StatusCode = StatusCodes.Status429TooManyRequests;
+            return BuildAuthMessage(
+                chromeTitle: "Please wait", chromeDescription: "Chummer limits sign-in emails.",
+                currentPath: "/login", heading: "Please wait before requesting another link",
+                supportLine: "Check your inbox and spam folder for the previous link. You can try again later.",
+                notice: null, primaryLabel: "Return to sign in", primaryHref: $"/login?next={Uri.EscapeDataString(nextPath)}",
+                secondaryLabel: "Return home", secondaryHref: "/");
+        }
         if (IsEmailDeliveryUnavailable(started.DeliveryMode))
         {
             return BuildAuthMessage(
@@ -350,25 +365,43 @@ public sealed class AuthController : Controller
                 $"Link expires {started.ExpiresAtUtc:yyyy-MM-dd HH:mm} UTC.",
                 inlinePreviewAllowed
                     ? "Open it in this browser when you can."
-                    : "If delivery is not available yet, use Google or try again after email delivery is restored.",
+                    : "Open the link and confirm your email address. Check your spam folder if it doesn’t arrive.",
                 $"After confirmation, Chummer returns to {nextTarget}."
             ]);
         return View("~/Views/Auth/Message.cshtml", model);
     }
 
     [HttpGet("/auth/email/callback")]
-    public async Task<IActionResult> CompleteEmail([FromQuery] string? ticket, [FromQuery] string? next, CancellationToken cancellationToken)
+    public IActionResult ConfirmEmail([FromQuery] string? ticket)
     {
-        if (string.IsNullOrWhiteSpace(ticket))
-        {
-            return BadRequest("ticket is required.");
-        }
+        Response.Headers["Referrer-Policy"] = "no-referrer";
+        if (string.IsNullOrWhiteSpace(ticket) || ticket.Length > 128) return BadRequest("Invalid email link.");
+        // A mail scanner or link preview must never consume a ticket or sign in.
+        return View("~/Views/Auth/ConfirmEmail.cshtml", ticket);
+    }
 
-        var nextPath = HubBrowserAuthService.SanitizeNextPath(next);
+    [HttpPost("/auth/email/callback")]
+    [ValidateAntiForgeryToken]
+    [Consumes("application/x-www-form-urlencoded")]
+    [RequestSizeLimit(MaxRequestBodyBytes)]
+    public async Task<IActionResult> CompleteEmail([FromForm] string? ticket, [FromForm] string? email, CancellationToken cancellationToken)
+    {
+        Response.Headers["Referrer-Policy"] = "no-referrer";
+        if (string.IsNullOrWhiteSpace(ticket) || ticket.Length > 128 || !EmailAuthStartRequest.IsSingleMailbox(email))
+            return BadRequest("Enter the email address that received this link.");
+        var entryState = await ResolveAuthEntrySessionStateAsync(cancellationToken);
+        if (entryState == AuthEntrySessionState.Unavailable) return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        var nextPath = "/home";
         var session = default(Chummer.Run.Contracts.Identity.IdentitySessionIssueResponse)!;
         try
         {
-            session = await _browserAuth.CompleteEmailEntryAsync(ticket, cancellationToken);
+            session = await _browserAuth.CompleteEmailEntryAsync(
+                ticket, cancellationToken, email!.Trim(), recoveryOnly: entryState == AuthEntrySessionState.Authenticated);
+        }
+        catch (HubBrowserAuthRequestFailedException ex) when (ex.StatusCode == StatusCodes.Status400BadRequest
+            && entryState == AuthEntrySessionState.Authenticated)
+        {
+            return Conflict("You’re signed in. To sign in with a different address, sign out and reopen the link.");
         }
         catch (HubBrowserAuthRequestFailedException ex) when (ex.StatusCode == StatusCodes.Status400BadRequest)
         {
@@ -408,10 +441,45 @@ public sealed class AuthController : Controller
                 secondaryHref: $"/signup?next={Uri.EscapeDataString(nextPath)}");
         }
 
-        _browserAuth.WriteCookie(Request, Response, session);
-        var isRecoveryVerification = nextPath.StartsWith("/auth/email/link/callback", StringComparison.OrdinalIgnoreCase);
-        if (!isRecoveryVerification)
+        nextPath = HubBrowserAuthService.SanitizeNextPath(session.EmailSignInNextPath);
+        if (!string.Equals(session.Email, email!.Trim(), StringComparison.OrdinalIgnoreCase)
+            || session.SubjectId != IdentitySubjectDerivation.FromEmail(email))
+            return BadRequest("The sign-in email could not be verified.");
+
+        var isRecoveryVerification = nextPath.StartsWith("/auth/email/link/callback?", StringComparison.OrdinalIgnoreCase);
+        if (isRecoveryVerification)
         {
+            const string prefix = "/auth/email/link/callback?token=";
+            if (!nextPath.StartsWith(prefix, StringComparison.Ordinal))
+                return BadRequest("Invalid email verification link.");
+            try
+            {
+                var verification = _emailLinks.ReadVerificationToken(nextPath[prefix.Length..]);
+                if (!_emailLinks.MatchesVerifiedEmailSubject(verification, session.SubjectId))
+                    return BadRequest("This link does not match the email address.");
+                if (entryState == AuthEntrySessionState.Authenticated)
+                {
+                    var current = await _identity.RequireSubjectAsync(Request, cancellationToken);
+                    if (current.SubjectId != verification.AccountSubjectId)
+                        return Conflict("Return to the account that requested email verification.");
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                return BadRequest("Email verification expired. Start again from your account settings.");
+            }
+            catch (HubRequestAuthException)
+            {
+                return StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
+        }
+        else
+        {
+            if (entryState != AuthEntrySessionState.Guest)
+                return Conflict("You’re already signed in. Sign out before using an email link.");
+            var prior = _links.FindLinkedIdentity("email", session.Email!);
+            if (prior is not null && _accounts.GetById(prior.UserId)?.SubjectId != session.SubjectId)
+                return Conflict("This email belongs to another account. Use its original sign-in method.");
             HubUserEnsureResult ensuredUser = _accounts.EnsureUserWithStatus(session.SubjectId, session.DisplayName, session.Email);
             if (!string.IsNullOrWhiteSpace(session.Email))
             {
@@ -431,6 +499,7 @@ public sealed class AuthController : Controller
                 cancellationToken);
         }
 
+        _browserAuth.WriteCookie(Request, Response, session);
         return LocalRedirect(nextPath);
     }
 
@@ -852,7 +921,11 @@ public sealed class AuthController : Controller
         var accessPosture = _releaseSelection.BuildPublicAccessPosture(manifest, Request.Headers.UserAgent.ToString(), authenticated: false);
         bool emailEntryEnabled = ResolveEmailEntryAvailability().Enabled;
         bool googleAvailable = _google.IsConfigured();
+        bool discord = SocialAvailable("discord");
+        bool facebook = SocialAvailable("facebook");
         var presentation = ResolveEntryPresentation(nextPath, createAccount, emailEntryEnabled, googleAvailable);
+        if (discord || facebook)
+            presentation.SupportLine = "Choose how to sign in. Use the same method to return to your account.";
         var nextTarget = DescribeNextTarget(nextPath);
         var returnLine = $"After this step, Chummer returns to {nextTarget}.";
         return new AuthPageViewModel(
@@ -869,6 +942,9 @@ public sealed class AuthController : Controller
             GoogleStartHref: $"/auth/google/start?next={Uri.EscapeDataString(nextPath)}",
             PlayReviewAccessAvailable: _playReviewAccess.Enabled,
             PlayReviewError: playReviewError,
+            DiscordStartHref: discord ? $"/auth/discord/start?next={Uri.EscapeDataString(nextPath)}" : null,
+            FacebookStartHref: facebook ? $"/auth/facebook/start?next={Uri.EscapeDataString(nextPath)}" : null,
+            SocialSignInFailed: Request.Query["social"] == "failed",
             AccessPosture: accessPosture);
     }
 
@@ -894,9 +970,7 @@ public sealed class AuthController : Controller
     }
 
     private static bool IsEmailDeliveryUnavailable(string? deliveryMode)
-        => string.Equals(deliveryMode, "email_start_disabled", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(deliveryMode, "email_start_paused", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(deliveryMode, "email_delivery_unavailable", StringComparison.OrdinalIgnoreCase);
+        => deliveryMode is not ("emailit_api_magic_link" or "smtp_magic_link" or "preview_inline_link");
 
     private static bool IsEmailStartStopped(string? deliveryMode)
         => string.Equals(deliveryMode, "email_start_disabled", StringComparison.OrdinalIgnoreCase)
@@ -993,7 +1067,12 @@ public sealed class AuthController : Controller
     }
 
     private bool HasInteractiveAuthEntry()
-        => ResolveEmailEntryAvailability().Enabled || _google.IsConfigured() || _playReviewAccess.Enabled;
+        => ResolveEmailEntryAvailability().Enabled || _google.IsConfigured() || _playReviewAccess.Enabled
+            || SocialAvailable("discord") || SocialAvailable("facebook");
+
+    private bool SocialAvailable(string provider)
+        => HttpContext?.RequestServices.GetService<IConfiguration>() is { } config
+            && HubSocialSignIn.IsConfigured(config, provider);
 
     private HubEmailSignInAvailability ResolveEmailEntryAvailability()
         => HubEmailSignInPolicy.Resolve(HttpContext?.RequestServices.GetService<IConfiguration>());

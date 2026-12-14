@@ -20,12 +20,23 @@ public sealed record IdentitySessionIssueResponse(
     string AccessToken,
     string RefreshToken,
     DateTimeOffset IssuedAtUtc,
-    DateTimeOffset ExpiresAtUtc);
+    DateTimeOffset ExpiresAtUtc)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EmailSignInNextPath { get; init; }
+}
 
 public sealed record EmailAuthStartRequest(
     [Required(AllowEmptyStrings = false), StringLength(320)] string Email,
     string? DisplayName,
-    string? NextPath = null);
+    string? NextPath = null)
+{
+    public static bool IsSingleMailbox(string? value)
+        => !string.IsNullOrWhiteSpace(value)
+            && value.Length <= 320 && !value.Any(char.IsControl)
+            && System.Net.Mail.MailAddress.TryCreate(value.Trim(), out var parsed)
+            && string.Equals(parsed.Address, value.Trim(), StringComparison.OrdinalIgnoreCase);
+}
 
 public sealed record EmailAuthStartResponse(
     string TicketId,
@@ -70,7 +81,11 @@ public sealed record IdentityEmailWebhookAckResponse(
     DateTimeOffset ReceivedAtUtc);
 
 public sealed record EmailAuthCompleteRequest(
-    [Required(AllowEmptyStrings = false), StringLength(128)] string TicketId);
+    [Required(AllowEmptyStrings = false), StringLength(128)] string TicketId)
+{
+    public string? ExpectedEmail { get; init; }
+    public bool RecoveryOnly { get; init; }
+}
 
 public sealed record IdentityRoleSetRequest(
     [Required, MinLength(1)] IReadOnlyList<string> Roles,
