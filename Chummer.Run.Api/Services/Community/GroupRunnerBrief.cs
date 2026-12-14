@@ -5,6 +5,24 @@ using Chummer.Run.Contracts.Community;
 
 namespace Chummer.Run.Api.Services.Community;
 
+// Exceptions apply only to the exact catalog entry on this brief, never to a whole category.
+public sealed record RunnerQualityRuleExceptions
+{
+    public bool WaiveKarmaCost { get; init; }
+    public bool WaiveKarmaLimit { get; init; }
+    public bool WaivePrerequisites { get; init; }
+    public bool SuppressKarmaReward { get; init; }
+}
+
+public sealed record RunnerWareRuleExceptions
+{
+    public bool WaiveNuyenCost { get; init; }
+    public bool WaiveAvailabilityLimit { get; init; }
+    public bool WaiveLegality { get; init; }
+    public bool WaivePrerequisites { get; init; }
+    public bool WaiveEssenceCost { get; init; }
+}
+
 // This is an invitation to review GM choices. It never mutates a sheet or starts a provider job.
 public sealed record GroupRunnerBrief
 {
@@ -14,6 +32,14 @@ public sealed record GroupRunnerBrief
     public bool MetatypeRequired { get; init; }
     public int BonusKarma { get; init; }
     public int BonusNuyen { get; init; }
+    public string? QualityId { get; init; }
+    public string? QualitySelection { get; init; }
+    public bool QualityRequired { get; init; }
+    public RunnerQualityRuleExceptions? QualityRuleExceptions { get; init; }
+    public string? WareId { get; init; }
+    public int? WareRating { get; init; }
+    public RunnerWareRuleExceptions? WareRuleExceptions { get; init; }
+    // Legacy descriptive choices are retained for review, not interpreted as typed grants.
     public bool ExtraQuality { get; init; }
     public bool RestrictedWareException { get; init; }
     public string? Gear { get; init; }
@@ -48,6 +74,7 @@ public sealed record GroupRunnerBrief
 
     internal GroupRunnerBrief Validate()
     {
+        ValidateGrants();
         static string? Field(string? text, int limit)
         {
             if (string.IsNullOrWhiteSpace(text)) return null;
@@ -56,8 +83,6 @@ public sealed record GroupRunnerBrief
             return text.Trim();
         }
 
-        if (Edition is not ("sr5" or "sr6") || BonusNuyen is < 0 or > 999999999 || BonusKarma is < 0 or > 99999)
-            throw new ArgumentException("Choose SR5 or SR6 and enter nonnegative whole amounts within the form limits.");
         if (MetatypeRequired && string.IsNullOrWhiteSpace(Metatype))
             throw new ArgumentException("Enter a metatype or turn off the requirement.");
         string? filename = Field(AmendFileName, 100);
@@ -95,6 +120,36 @@ public sealed record GroupRunnerBrief
             OriginPrompt = Field(OriginPrompt, 3000), RuleAmendments = Field(RuleAmendments, 3000),
             AmendFileName = filename, AmendXml = xml
         };
+    }
+
+    // Also used on read: malformed persisted grants must never become Android authority.
+    // Hub validates the wire shape; catalog existence, selection and rating rules belong
+    // to the edition's rules catalog. Never resolve a display name or parse notes here.
+    internal void ValidateGrants()
+    {
+        static void CatalogId(string? id)
+        {
+            if (id is not null && (id.Length != 36 || !Guid.TryParseExact(id, "D", out var parsed) || parsed == Guid.Empty))
+                throw new ArgumentException("Use an exact nonempty catalog UUID for each quality or ware grant.");
+        }
+
+        if (Edition is not ("sr5" or "sr6") || BonusNuyen is < 0 or > 999999999 || BonusKarma is < 0 or > 99999)
+            throw new ArgumentException("Choose SR5 or SR6 and enter nonnegative whole amounts within the form limits.");
+        CatalogId(QualityId);
+        CatalogId(WareId);
+        if (QualitySelection is not null && (string.IsNullOrWhiteSpace(QualitySelection)
+            || QualitySelection.Length > 120 || QualitySelection.Any(char.IsControl)))
+            throw new ArgumentException("Enter a quality's chosen detail using at most 120 characters on one line.");
+        if (QualityId is null && (QualitySelection is not null || QualityRequired
+            || QualityRuleExceptions is not null && QualityRuleExceptions != new RunnerQualityRuleExceptions()))
+            throw new ArgumentException("Quality choices and exceptions require a specific quality catalog ID.");
+        if (QualityRequired && QualityRuleExceptions?.SuppressKarmaReward != true)
+            throw new ArgumentException("Required qualities must suppress their normal Karma reward. Use Bonus Karma for an explicit award.");
+        if (WareRating is < 1 or > 100)
+            throw new ArgumentException("Leave the ware rating blank for unrated ware, or enter a whole rating from 1 to 100.");
+        if (WareId is null && (WareRating is not null
+            || WareRuleExceptions is not null && WareRuleExceptions != new RunnerWareRuleExceptions()))
+            throw new ArgumentException("Ware ratings and exceptions require a specific ware catalog ID.");
     }
 }
 
@@ -172,7 +227,9 @@ public sealed partial class GroupService
     public GroupRunnerBrief? GetAcceptedBrief(string groupId, string subjectId)
     {
         using var scope = _store.Enter();
-        var user = _accounts.EnsureUser(subjectId, subjectId);
+        // Reading grants must not create an account or normalize its profile.
+        var user = _accounts.GetBySubject(subjectId);
+        if (user is null) return null;
         var group = RequireMemberGroup(groupId, user.UserId);
         var member = group.Memberships.Single(m => string.Equals(m.UserId, user.UserId, StringComparison.OrdinalIgnoreCase));
         if (member.RunnerTicketId is not string id || !_store.RunnerTicketsById.TryGetValue(id, out var ticket)

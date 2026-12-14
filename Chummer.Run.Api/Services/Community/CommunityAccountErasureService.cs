@@ -209,6 +209,8 @@ public sealed class CommunityAccountErasureService
         }
 
         foreach (var id in ownedGroupIds) _store.RunnerBriefs.Remove(id);
+        removed += RemoveDictionaryWhere(_store.RunnerGrantReviews, pair => IdEquals(pair.Value.UserId, userId)
+            || ownedGroupIds.Contains(pair.Value.GroupId) || affectedDossierIds.Contains(pair.Value.RunnerDossierId));
         foreach (var link in _store.JoinCodesByValue.Values.Where(link => ownedGroupIds.Contains(link.GroupId)))
             _store.RunnerBriefs.Remove(link.JoinCodeId);
         foreach (var ticket in _store.RunnerTicketsById.Values.Where(ticket =>

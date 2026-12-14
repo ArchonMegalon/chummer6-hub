@@ -508,7 +508,12 @@ public sealed record AndroidLinkedGroupDto(
     string? RunnerDossierId,
     string? RunnerHandle,
     IReadOnlyList<AndroidLinkedGroupMemberDto> Members,
-    DateTimeOffset UpdatedAtUtc);
+    DateTimeOffset UpdatedAtUtc)
+{
+    // V2 returns only the caller's membership selector. It grants no workspace access.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RunnerTicketId { get; init; }
+}
 
 public sealed record AndroidLinkedGroupMemberDto(string Role, string? RunnerHandle);
 

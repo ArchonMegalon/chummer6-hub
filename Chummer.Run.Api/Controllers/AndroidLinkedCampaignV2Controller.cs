@@ -14,11 +14,14 @@ public sealed class AndroidLinkedCampaignV2Controller : ControllerBase
     private const int MaxRequestBodyBytes = 16 * 1024;
     private readonly InstallLinkingService _installLinking;
     private readonly GroupService _groups;
+    private readonly InstallLinkedWorkspaceSnapshotService? _workspaceSnapshots;
 
-    public AndroidLinkedCampaignV2Controller(InstallLinkingService installLinking, GroupService groups)
+    public AndroidLinkedCampaignV2Controller(InstallLinkingService installLinking, GroupService groups,
+        InstallLinkedWorkspaceSnapshotService? workspaceSnapshots = null)
     {
         _installLinking = installLinking;
         _groups = groups;
+        _workspaceSnapshots = workspaceSnapshots;
     }
 
     [HttpPost("groups")]
@@ -37,6 +40,102 @@ public sealed class AndroidLinkedCampaignV2Controller : ControllerBase
             .Select(view => ToAndroidGroup(view.Group, view.Membership, view.CanManage))
             .ToArray();
         return Ok(new AndroidLinkedGroupListResponse(groups));
+    }
+
+    // Read-only POST keeps the group selector under the existing signed device proof.
+    [HttpPost("groups/runner-grants")]
+    [RequestSizeLimit(MaxRequestBodyBytes)]
+    [ProducesResponseType<AndroidLinkedRunnerGrantsResponse>(StatusCodes.Status200OK)]
+    public ActionResult<AndroidLinkedRunnerGrantsResponse> GetRunnerGrants(
+        [FromBody] AndroidLinkedV2RunnerGrantsRequest? request)
+    {
+        ApplyPrivateResponseHeaders();
+        if (!TryResolveInstallation(request, out ClaimedInstallationDto? installation, out ObjectResult? denied))
+            return denied!;
+
+        if (string.IsNullOrWhiteSpace(request!.GroupId) || request.GroupId.Length > 128
+            || request.GroupId.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+            return Problem(statusCode: StatusCodes.Status400BadRequest, detail: "A valid group ID is required.");
+
+        try
+        {
+            // This resolves current membership and its consumed runner ticket. Never use invite defaults.
+            var brief = _groups.GetAcceptedBrief(request.GroupId, installation!.SubjectId!);
+            if (brief is null || !Guid.TryParseExact(brief.Revision, "N", out var revision) || revision == Guid.Empty)
+                return NotFound();
+            brief.ValidateGrants();
+            return Ok(new AndroidLinkedRunnerGrantsResponse(
+                request.GroupId, brief.Revision!, brief.Edition, brief.BonusKarma, brief.BonusNuyen,
+                brief.QualityId, brief.QualitySelection, brief.QualityRequired,
+                brief.QualityId is null ? null : brief.QualityRuleExceptions ?? new(),
+                brief.WareId, brief.WareRating,
+                brief.WareId is null ? null : brief.WareRuleExceptions ?? new()));
+        }
+        catch (Exception ex) when (ex is CommunityAccessDeniedException or KeyNotFoundException or ArgumentException)
+        {
+            // Neither group existence nor invalid persisted private fields are disclosed.
+            return NotFound();
+        }
+        catch (InvalidOperationException)
+        {
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: "Runner grants are temporarily unavailable.");
+        }
+    }
+
+    [HttpPost("groups/runner-grant-review/confirm")]
+    [RequestSizeLimit(MaxRequestBodyBytes)]
+    [ProducesResponseType<AndroidLinkedRunnerGrantReviewResponse>(StatusCodes.Status200OK)]
+    public ActionResult<AndroidLinkedRunnerGrantReviewResponse> ConfirmRunnerGrantReview(
+        [FromBody] AndroidLinkedV2RunnerGrantReviewConfirmationRequest? request)
+        => ObserveRunnerGrantReview(request, confirm: true, ownerApproved: request?.OwnerApproved ?? false);
+
+    // Separate from the group-only brief display: this read requires an existing
+    // explicit association and the exact currently stored selected continuation.
+    [HttpPost("groups/runner-grant-review")]
+    [RequestSizeLimit(MaxRequestBodyBytes)]
+    [ProducesResponseType<AndroidLinkedRunnerGrantReviewResponse>(StatusCodes.Status200OK)]
+    public ActionResult<AndroidLinkedRunnerGrantReviewResponse> GetRunnerGrantReview(
+        [FromBody] AndroidLinkedV2RunnerGrantReviewRequest? request)
+        => ObserveRunnerGrantReview(request);
+
+    private ActionResult<AndroidLinkedRunnerGrantReviewResponse> ObserveRunnerGrantReview(
+        AndroidLinkedV2RunnerGrantReviewRequest? request, bool confirm = false,
+        bool ownerApproved = false)
+    {
+        ApplyPrivateResponseHeaders();
+        if (!TryResolveInstallation(request, out _, out ObjectResult? denied)) return denied!;
+        if (_workspaceSnapshots is null)
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: "Runner grant review is unavailable.");
+        try
+        {
+            if (!AndroidLinkedV2RequestProof.TryGetPrincipal(HttpContext, out var principal)) return Unauthorized();
+            var review = _groups.ObserveRunnerGrantReview(_installLinking, _workspaceSnapshots, principal!,
+                new(request!.GroupId, request.RunnerTicketId, request.RunnerDossierId, request.BriefRevision, request.WorkspaceId,
+                    request.ExpectedRemoteRevision, request.ExpectedServerToken, request.ExpectedContinuationDigest),
+                confirm, ownerApproved);
+            if (review is null) return NotFound();
+            var binding = review.Binding;
+            var brief = review.Brief;
+            return Ok(new AndroidLinkedRunnerGrantReviewResponse(binding.ReviewId, binding.Version,
+                binding.RunnerDossierId, binding.WorkspaceId, binding.RemoteRevision, binding.ContinuationDigest,
+                new(binding.GroupId, brief.Revision!, brief.Edition, brief.BonusKarma, brief.BonusNuyen,
+                    brief.QualityId, brief.QualitySelection, brief.QualityRequired,
+                    brief.QualityId is null ? null : brief.QualityRuleExceptions ?? new(),
+                    brief.WareId, brief.WareRating,
+                    brief.WareId is null ? null : brief.WareRuleExceptions ?? new())));
+        }
+        catch (InstallLinkingOperationException ex)
+        {
+            return Problem(statusCode: ex.StatusCode, detail: "The selected runner grant review is unavailable or changed.");
+        }
+        catch (Exception ex) when (ex is CommunityAccessDeniedException or KeyNotFoundException or ArgumentException)
+        {
+            return NotFound();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException)
+        {
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: "Runner grant review is temporarily unavailable.");
+        }
     }
 
     [HttpPost("groups/create")]
@@ -411,7 +510,7 @@ public sealed class AndroidLinkedCampaignV2Controller : ControllerBase
             membership?.RunnerDossierId,
             membership?.RunnerHandle,
             members,
-            group.UpdatedAtUtc);
+            group.UpdatedAtUtc) { RunnerTicketId = membership?.RunnerTicketId };
     }
 
     private static CreateChronicleProjectRequest ToCreateChronicleRequest(
@@ -504,6 +603,43 @@ public sealed class AndroidLinkedCampaignV2Controller : ControllerBase
 }
 
 public record AndroidLinkedV2GrantRequest(string InstallationId);
+
+public sealed record AndroidLinkedV2RunnerGrantsRequest(
+    string InstallationId,
+    string GroupId) : AndroidLinkedV2GrantRequest(InstallationId);
+
+public record AndroidLinkedV2RunnerGrantReviewRequest(
+    string InstallationId, string GroupId, string RunnerTicketId, string RunnerDossierId, string BriefRevision,
+    string WorkspaceId, long ExpectedRemoteRevision, string ExpectedServerToken,
+    string ExpectedContinuationDigest) : AndroidLinkedV2GrantRequest(InstallationId);
+
+public sealed record AndroidLinkedV2RunnerGrantReviewConfirmationRequest(
+    string InstallationId, string GroupId, string RunnerTicketId, string RunnerDossierId, string BriefRevision,
+    string WorkspaceId, long ExpectedRemoteRevision, string ExpectedServerToken,
+    string ExpectedContinuationDigest, bool OwnerApproved)
+    : AndroidLinkedV2RunnerGrantReviewRequest(InstallationId, GroupId, RunnerTicketId, RunnerDossierId, BriefRevision,
+        WorkspaceId, ExpectedRemoteRevision, ExpectedServerToken, ExpectedContinuationDigest);
+
+// ReviewId stays stable when the same runner/workspace receives a fresh review.
+// This is an observation of accepted settings, never a new mechanical grant.
+public sealed record AndroidLinkedRunnerGrantReviewResponse(
+    string ReviewId, long BindingVersion, string RunnerDossierId, string WorkspaceId,
+    long RemoteRevision, string ContinuationDigest, AndroidLinkedRunnerGrantsResponse Grants);
+
+// An explicit allowlist: no player/GM prose, amendment XML, tickets or installation credentials.
+public sealed record AndroidLinkedRunnerGrantsResponse(
+    string GroupId,
+    string Revision,
+    string Edition,
+    int BonusKarma,
+    int BonusNuyen,
+    string? QualityId,
+    string? QualitySelection,
+    bool QualityRequired,
+    RunnerQualityRuleExceptions? QualityRuleExceptions,
+    string? WareId,
+    int? WareRating,
+    RunnerWareRuleExceptions? WareRuleExceptions);
 
 public sealed record AndroidLinkedV2GroupCreateRequest(
     string InstallationId,

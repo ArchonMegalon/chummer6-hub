@@ -35,10 +35,40 @@
                 <label>Bonus Karma<input type="number" min="0" max="99999" name="BonusKarma" value="@b.BonusKarma" required /></label>
                 <label>Bonus nuyen<input type="number" min="0" max="999999999" name="BonusNuyen" value="@b.BonusNuyen" required /></label>
             </div>
-            <label><input type="checkbox" name="ExtraQuality" value="true" checked="@b.ExtraQuality" /> One extra quality</label>
-            <label><input type="checkbox" name="RestrictedWareException" value="true" checked="@b.RestrictedWareException" /> One restricted ware exception</label>
+            <fieldset>
+                <legend>Specific quality grant or requirement</legend>
+                <p class="minimal-caption">Use the exact catalog UUID from the selected edition. Enter any chosen detail separately, such as the substance for Addiction. Confirm the choice against that edition's catalog.</p>
+                <label>Quality catalog ID<input name="QualityId" value="@b.QualityId" maxlength="36" /></label>
+                <label>Chosen detail<input name="QualitySelection" value="@b.QualitySelection" maxlength="120" /></label>
+                <label><input type="checkbox" name="QualityRequired" value="true" checked="@b.QualityRequired" /> Require this quality</label>
+                <label><input type="checkbox" name="QualityRuleExceptions.SuppressKarmaReward" value="true" checked="@(b.QualityRuleExceptions?.SuppressKarmaReward == true)" /> Suppress this quality's normal Karma reward</label>
+                <p class="minimal-caption">For a required negative quality, select both boxes above. Any explicit GM award belongs in Bonus Karma.</p>
+                <label><input type="checkbox" name="QualityRuleExceptions.WaiveKarmaCost" value="true" checked="@(b.QualityRuleExceptions?.WaiveKarmaCost == true)" /> Waive this quality's Karma cost</label>
+                <label><input type="checkbox" name="QualityRuleExceptions.WaiveKarmaLimit" value="true" checked="@(b.QualityRuleExceptions?.WaiveKarmaLimit == true)" /> Exempt this quality from the quality Karma limit</label>
+                <label><input type="checkbox" name="QualityRuleExceptions.WaivePrerequisites" value="true" checked="@(b.QualityRuleExceptions?.WaivePrerequisites == true)" /> Waive this quality's prerequisites</label>
+            </fieldset>
+            <fieldset>
+                <legend>Specific ware grant</legend>
+                <label>Ware catalog ID<input name="WareId" value="@b.WareId" maxlength="36" /></label>
+                <label>Ware rating, when required<input type="number" min="1" max="100" name="WareRating" value="@b.WareRating" /></label>
+                <p class="minimal-caption">Use the exact catalog UUID from this edition. Leave the rating blank for unrated ware. Each exception below applies only to this piece of ware.</p>
+                <label><input type="checkbox" name="WareRuleExceptions.WaiveNuyenCost" value="true" checked="@(b.WareRuleExceptions?.WaiveNuyenCost == true)" /> Grant this ware free of nuyen cost</label>
+                <label><input type="checkbox" name="WareRuleExceptions.WaiveAvailabilityLimit" value="true" checked="@(b.WareRuleExceptions?.WaiveAvailabilityLimit == true)" /> Waive this ware's availability limit</label>
+                <label><input type="checkbox" name="WareRuleExceptions.WaiveLegality" value="true" checked="@(b.WareRuleExceptions?.WaiveLegality == true)" /> Waive this ware's legality restriction</label>
+                <label><input type="checkbox" name="WareRuleExceptions.WaivePrerequisites" value="true" checked="@(b.WareRuleExceptions?.WaivePrerequisites == true)" /> Waive this ware's prerequisites</label>
+                <label><input type="checkbox" name="WareRuleExceptions.WaiveEssenceCost" value="true" checked="@(b.WareRuleExceptions?.WaiveEssenceCost == true)" /> Waive this ware's Essence cost</label>
+            </fieldset>
+            @if (b.ExtraQuality)
+            {
+                <label><input type="checkbox" name="ExtraQuality" value="true" checked /> Keep the legacy note: one extra quality</label>
+            }
+            @if (b.RestrictedWareException)
+            {
+                <label><input type="checkbox" name="RestrictedWareException" value="true" checked /> Keep the legacy note: one restricted ware exception</label>
+            }
             <label>Starting gear<input name="Gear" value="@b.Gear" maxlength="500" /></label>
             <label>Other grants or requirements<textarea name="OtherGrants" rows="2" maxlength="1500">@b.OtherGrants</textarea></label>
+            <p class="minimal-caption">Notes are for player review. Enter catalog grants and their exceptions in the fields above to make them available to starter suggestions.</p>
         </fieldset>
         <label>Rule amendments<textarea name="RuleAmendments" rows="3" maxlength="3000" placeholder="Explain what changes at this table.">@b.RuleAmendments</textarea></label>
         <details class="minimal-disclosure" open="@(b.AmendXml is not null)">

@@ -23,6 +23,497 @@ public sealed class AndroidLinkedV2BearerProofTests
     private static readonly JsonSerializerOptions ContinuationWebJson = new(JsonSerializerDefaults.Web);
 
     [Theory]
+    [InlineData("sr5")]
+    [InlineData("sr6")]
+    public async Task Runner_grants_return_only_the_members_accepted_typed_snapshot(string edition)
+    {
+        using Fixture fixture = new();
+        using CommunityStore community = fixture.CreateCommunityStore();
+        GroupService groups = new(community, new AccountService(community));
+        var group = groups.CreateGroup(new("gm", "Private campaign"));
+        var invite = groups.CreateJoinCode(group.GroupId, new("gm"));
+        var brief = groups.SaveRunnerBrief(group.GroupId, "gm", invite.Code, RunnerGrantBrief() with { Edition = edition });
+        var runner = groups.CreateRunnerForInvite(invite.Code, brief.Revision, new("subject-v2", "Rain"));
+        groups.JoinGroup(new("subject-v2", invite.Code, runner.DossierId) { ReviewedBriefRevision = brief.Revision });
+        groups.SaveRunnerBrief(group.GroupId, "gm", invite.Code, brief with
+        {
+            Edition = edition == "sr5" ? "sr6" : "sr5",
+            BonusKarma = 999, QualitySelection = "Novacoke", WareRating = 5,
+            WareRuleExceptions = new() { WaiveEssenceCost = true }
+        });
+        groups.RevokeJoinCode(group.GroupId, invite.Code, "gm");
+        byte[] before = File.ReadAllBytes(community.StoragePath);
+        var request = new AndroidLinkedV2RunnerGrantsRequest("android-v2", group.GroupId);
+        await fixture.InvokeAsync(fixture.Sign("/api/v2/android/linked/groups/runner-grants",
+            JsonSerializer.Serialize(request, ContinuationWebJson)).CreateContext(), http =>
+        {
+            var controller = new AndroidLinkedCampaignV2Controller(fixture.Service, groups)
+                { ControllerContext = new() { HttpContext = http } };
+            var ok = Assert.IsType<OkObjectResult>(controller.GetRunnerGrants(request).Result);
+            var grants = Assert.IsType<AndroidLinkedRunnerGrantsResponse>(ok.Value);
+            Assert.Equal(group.GroupId, grants.GroupId);
+            Assert.Equal(brief.Revision, grants.Revision);
+            Assert.Equal(edition, grants.Edition);
+            Assert.Equal(0, grants.BonusKarma);
+            Assert.Equal(5000, grants.BonusNuyen);
+            Assert.Equal(brief.QualityId, grants.QualityId);
+            Assert.Equal("Jazz", grants.QualitySelection);
+            Assert.True(grants.QualityRequired);
+            Assert.Equal(brief.QualityRuleExceptions, grants.QualityRuleExceptions);
+            Assert.Equal(brief.WareId, grants.WareId);
+            Assert.Equal(2, grants.WareRating);
+            Assert.Equal(brief.WareRuleExceptions, grants.WareRuleExceptions);
+            Assert.False(grants.WareRuleExceptions!.WaiveEssenceCost);
+            var json = JsonSerializer.SerializeToElement(grants, ContinuationWebJson);
+            Assert.Equal(new[] { "bonusKarma", "bonusNuyen", "edition", "groupId", "qualityId", "qualityRequired",
+                "qualityRuleExceptions", "qualitySelection", "revision", "wareId", "wareRating", "wareRuleExceptions" },
+                json.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+            Assert.Equal(new[] { "suppressKarmaReward", "waiveKarmaCost", "waiveKarmaLimit", "waivePrerequisites" },
+                json.GetProperty("qualityRuleExceptions").EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+            Assert.Equal(new[] { "waiveAvailabilityLimit", "waiveEssenceCost", "waiveLegality", "waiveNuyenCost", "waivePrerequisites" },
+                json.GetProperty("wareRuleExceptions").EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+            Assert.DoesNotContain("private-note", json.GetRawText());
+            Assert.DoesNotContain(Fixture.AccessToken, json.GetRawText());
+            Assert.DoesNotContain("subject-v2", json.GetRawText());
+            Assert.Contains("no-store", http.Response.Headers.CacheControl.ToString());
+        });
+        Assert.Equal(before, File.ReadAllBytes(community.StoragePath));
+    }
+
+    [Fact]
+    public async Task Runner_grants_preserve_legacy_bonuses_without_interpreting_broad_notes_as_catalog_grants()
+    {
+        using Fixture fixture = new();
+        using CommunityStore community = fixture.CreateCommunityStore();
+        GroupService groups = new(community, new AccountService(community));
+        var group = groups.CreateGroup(new("gm", "Legacy campaign"));
+        var invite = groups.CreateJoinCode(group.GroupId, new("gm"));
+        var brief = groups.SaveRunnerBrief(group.GroupId, "gm", invite.Code, new GroupRunnerBrief
+        {
+            BonusKarma = 10, BonusNuyen = 5000, ExtraQuality = true, RestrictedWareException = true,
+            OtherGrants = "Addiction; free ware; ignore all creation limits."
+        });
+        var runner = groups.CreateRunnerForInvite(invite.Code, brief.Revision, new("subject-v2", "Rain"));
+        groups.JoinGroup(new("subject-v2", invite.Code, runner.DossierId) { ReviewedBriefRevision = brief.Revision });
+        var request = new AndroidLinkedV2RunnerGrantsRequest("android-v2", group.GroupId);
+        await fixture.InvokeAsync(fixture.Sign("/api/v2/android/linked/groups/runner-grants",
+            JsonSerializer.Serialize(request, ContinuationWebJson)).CreateContext(), http =>
+        {
+            var controller = new AndroidLinkedCampaignV2Controller(fixture.Service, groups)
+                { ControllerContext = new() { HttpContext = http } };
+            var grants = Assert.IsType<AndroidLinkedRunnerGrantsResponse>(
+                Assert.IsType<OkObjectResult>(controller.GetRunnerGrants(request).Result).Value);
+            Assert.Equal(10, grants.BonusKarma);
+            Assert.Equal(5000, grants.BonusNuyen);
+            Assert.Null(grants.QualityId);
+            Assert.Null(grants.QualitySelection);
+            Assert.False(grants.QualityRequired);
+            Assert.Null(grants.QualityRuleExceptions);
+            Assert.Null(grants.WareId);
+            Assert.Null(grants.WareRating);
+            Assert.Null(grants.WareRuleExceptions);
+        });
+    }
+
+    [Theory]
+    [InlineData("invite-only")]
+    [InlineData("unaccepted")]
+    [InlineData("removed-member")]
+    [InlineData("ticket-not-consumed")]
+    [InlineData("ticket-other-user")]
+    [InlineData("ticket-other-group")]
+    [InlineData("ticket-other-runner")]
+    [InlineData("archived-runner")]
+    [InlineData("other-owner")]
+    [InlineData("missing-snapshot")]
+    [InlineData("invalid-grants")]
+    [InlineData("invalid-revision")]
+    [InlineData("unknown-group")]
+    public async Task Runner_grants_fail_closed_without_a_valid_current_accepted_membership(string change)
+    {
+        using Fixture fixture = new();
+        using CommunityStore community = fixture.CreateCommunityStore();
+        GroupService groups = new(community, new AccountService(community));
+        var group = groups.CreateGroup(new("gm", "Private campaign"));
+        var invite = groups.CreateJoinCode(group.GroupId, new("gm"));
+        var runner = groups.CreateRunner(new("subject-v2", "Rain"));
+        if (change == "unaccepted")
+            groups.JoinGroup(new("subject-v2", invite.Code, runner.DossierId));
+        var brief = groups.SaveRunnerBrief(group.GroupId, "gm", invite.Code, RunnerGrantBrief());
+        if (change is not ("invite-only" or "unaccepted"))
+        {
+            var joined = groups.JoinGroup(new("subject-v2", invite.Code, runner.DossierId) { ReviewedBriefRevision = brief.Revision });
+            var member = joined.Memberships.Single(m => m.RunnerDossierId == runner.DossierId);
+            string ticketId = member.RunnerTicketId!;
+            var ticket = community.RunnerTicketsById[ticketId];
+            if (change == "removed-member") community.GroupsById[group.GroupId] = joined with
+                { Memberships = joined.Memberships.Where(m => m.UserId != member.UserId).ToArray() };
+            if (change == "ticket-not-consumed") community.RunnerTicketsById[ticketId] = ticket with { Status = "issued" };
+            if (change == "ticket-other-user") community.RunnerTicketsById[ticketId] = ticket with { UserId = "someone-else" };
+            if (change == "ticket-other-group") community.RunnerTicketsById[ticketId] = ticket with { GroupId = "another-group" };
+            if (change == "ticket-other-runner") community.RunnerTicketsById[ticketId] = ticket with { DossierId = "another-runner" };
+            if (change == "archived-runner") community.DossiersById[runner.DossierId] = runner with { Status = "archived" };
+            if (change == "other-owner") community.DossiersById[runner.DossierId] = runner with { OwnerUserId = "someone-else" };
+            if (change == "missing-snapshot") community.RunnerBriefs.Remove(ticketId);
+            if (change == "invalid-grants") community.RunnerBriefs[ticketId] = brief with { WareId = "arbitrary ware name" };
+            if (change == "invalid-revision") community.RunnerBriefs[ticketId] = brief with { Revision = null };
+        }
+        var request = new AndroidLinkedV2RunnerGrantsRequest("android-v2", change == "unknown-group" ? "missing" : group.GroupId);
+        await fixture.InvokeAsync(fixture.Sign("/api/v2/android/linked/groups/runner-grants",
+            JsonSerializer.Serialize(request, ContinuationWebJson)).CreateContext(), http =>
+        {
+            var controller = new AndroidLinkedCampaignV2Controller(fixture.Service, groups)
+                { ControllerContext = new() { HttpContext = http } };
+            Assert.IsType<NotFoundResult>(controller.GetRunnerGrants(request).Result);
+            Assert.Contains("no-store", http.Response.Headers.CacheControl.ToString());
+        });
+    }
+
+    [Fact]
+    public async Task Runner_grants_do_not_create_a_community_account_for_an_unrecognized_subject()
+    {
+        using Fixture fixture = new();
+        using CommunityStore community = fixture.CreateCommunityStore();
+        GroupService groups = new(community, new AccountService(community));
+        var group = groups.CreateGroup(new("gm", "Private campaign"));
+        groups.SaveRunnerBrief(group.GroupId, "gm", null, RunnerGrantBrief());
+        byte[] before = File.ReadAllBytes(community.StoragePath);
+        var request = new AndroidLinkedV2RunnerGrantsRequest("android-v2", group.GroupId);
+        await fixture.InvokeAsync(fixture.Sign("/api/v2/android/linked/groups/runner-grants",
+            JsonSerializer.Serialize(request, ContinuationWebJson)).CreateContext(), http =>
+        {
+            var controller = new AndroidLinkedCampaignV2Controller(fixture.Service, groups)
+                { ControllerContext = new() { HttpContext = http } };
+            Assert.IsType<NotFoundResult>(controller.GetRunnerGrants(request).Result);
+        });
+        Assert.False(community.UserIdBySubjectId.ContainsKey("subject-v2"));
+        Assert.Equal(before, File.ReadAllBytes(community.StoragePath));
+    }
+
+    [Fact]
+    public async Task Runner_grants_require_matching_install_proof_and_a_bounded_group_selector()
+    {
+        using Fixture fixture = new();
+        // Null group service proves these requests cannot reach community data.
+        AndroidLinkedCampaignV2Controller Controller(HttpContext http) => new(fixture.Service, null!)
+            { ControllerContext = new() { HttpContext = http } };
+        var unsigned = Controller(new DefaultHttpContext());
+        Assert.Equal(400, Assert.IsType<ObjectResult>(unsigned.GetRunnerGrants(null).Result).StatusCode);
+        Assert.Equal(401, Assert.IsType<ObjectResult>(unsigned.GetRunnerGrants(new("android-v2", "group")).Result).StatusCode);
+        await fixture.InvokeAsync(fixture.Sign("/api/v2/android/linked/groups/runner-grants",
+            "{\"installationId\":\"android-v2\",\"groupId\":\"group\"}").CreateContext(), http =>
+        {
+            var controller = Controller(http);
+            Assert.Equal(401, Assert.IsType<ObjectResult>(controller.GetRunnerGrants(new("other-install", "group")).Result).StatusCode);
+            foreach (string groupId in new[] { "", " ", "group\n", new string('a', 129) })
+                Assert.Equal(400, Assert.IsType<ObjectResult>(controller.GetRunnerGrants(new("android-v2", groupId)).Result).StatusCode);
+        });
+    }
+
+    private static GroupRunnerBrief RunnerGrantBrief() => new()
+    {
+        // Synthetic IDs exercise the contract without claiming a particular live catalog entry.
+        QualityId = "11111111-2222-4333-8444-555555555555", QualitySelection = "Jazz", QualityRequired = true,
+        QualityRuleExceptions = new() { SuppressKarmaReward = true }, BonusNuyen = 5000,
+        WareId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", WareRating = 2,
+        WareRuleExceptions = new() { WaiveNuyenCost = true, WaiveAvailabilityLimit = true },
+        OriginPrompt = "private-note: background", Gear = "private-note: gear",
+        OtherGrants = "private-note: grant 99 Karma", RuleAmendments = "private-note: exceptions",
+        AmendFileName = "amend_skills.xml", AmendXml = "<chummer><!-- private-note --></chummer>",
+        ExtraQuality = true, RestrictedWareException = true
+    };
+
+    [Fact]
+    public async Task Runner_grant_review_requires_confirmation_and_survives_reload_without_duplicate_grants()
+    {
+        using Fixture fixture = new();
+        using CommunityStore community = fixture.CreateCommunityStore();
+        var (groups, request, snapshot) = SeedRunnerGrantReview(fixture, community);
+        await fixture.InvokeAsync(fixture.Sign("/api/v2/android/linked/groups", "{\"installationId\":\"android-v2\"}").CreateContext(), http =>
+        {
+            var controller = new AndroidLinkedCampaignV2Controller(fixture.Service, groups)
+                { ControllerContext = new() { HttpContext = http } };
+            var listed = Assert.IsType<AndroidLinkedGroupListResponse>(Assert.IsType<OkObjectResult>(controller.ListGroups(new("android-v2")).Result).Value);
+            Assert.Equal(request.RunnerTicketId, Assert.Single(listed.Groups).RunnerTicketId);
+        });
+        Assert.IsType<NotFoundResult>(await SendRunnerGrantReviewAsync(fixture, groups, request));
+        Assert.Empty(community.RunnerGrantReviews);
+        var confirmed = Assert.IsType<AndroidLinkedRunnerGrantReviewResponse>(
+            Assert.IsType<OkObjectResult>(await SendRunnerGrantReviewAsync(fixture, groups, request, confirm: true)).Value);
+        Assert.Equal(1, confirmed.BindingVersion);
+        Assert.Equal(request.RunnerDossierId, confirmed.RunnerDossierId);
+        Assert.Equal(request.WorkspaceId, confirmed.WorkspaceId);
+        Assert.Equal(request.BriefRevision, confirmed.Grants.Revision);
+        Assert.Equal(5000, confirmed.Grants.BonusNuyen);
+        byte[] before = File.ReadAllBytes(community.StoragePath);
+        var duplicate = Assert.IsType<OkObjectResult>(await SendRunnerGrantReviewAsync(fixture, groups, request, confirm: true));
+        Assert.Equal(confirmed, duplicate.Value);
+        Assert.Equal(before, File.ReadAllBytes(community.StoragePath));
+        string metadata = JsonSerializer.Serialize(Assert.Single(community.RunnerGrantReviews).Value, ContinuationWebJson);
+        Assert.DoesNotContain(snapshot.ServerToken!, metadata);
+        Assert.DoesNotContain("private-note", metadata);
+        Assert.DoesNotContain("workspaceContinuation\"", metadata);
+
+        fixture.Reload();
+        using CommunityStore cold = fixture.CreateCommunityStore();
+        var reloaded = new GroupService(cold, new AccountService(cold));
+        var read = Assert.IsType<OkObjectResult>(await SendRunnerGrantReviewAsync(fixture, reloaded, request,
+            snapshots: fixture.CreateColdWorkspaceSnapshots()));
+        Assert.Equal(confirmed, read.Value);
+        Assert.Equal(confirmed, Assert.IsType<OkObjectResult>(await SendRunnerGrantReviewAsync(fixture, reloaded, request,
+            confirm: true, snapshots: fixture.CreateColdWorkspaceSnapshots())).Value);
+        Assert.Single(cold.RunnerGrantReviews);
+        Assert.Equal(before, File.ReadAllBytes(cold.StoragePath));
+        string json = JsonSerializer.Serialize(read.Value, ContinuationWebJson);
+        Assert.DoesNotContain(snapshot.ServerToken!, json);
+        Assert.DoesNotContain(Fixture.AccessToken, json);
+        Assert.DoesNotContain("subject-v2", json);
+        Assert.DoesNotContain("private-note", json);
+        Assert.Equal(new[] { "bindingVersion", "continuationDigest", "grants", "remoteRevision", "reviewId", "runnerDossierId", "workspaceId" },
+            JsonSerializer.SerializeToElement(read.Value, ContinuationWebJson).EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("no-agreement", 400)]
+    [InlineData("wrong-runner", 404)]
+    [InlineData("wrong-ticket", 404)]
+    [InlineData("stale-brief", 409)]
+    [InlineData("stale-revision", 409)]
+    [InlineData("wrong-token", 409)]
+    [InlineData("wrong-digest", 409)]
+    [InlineData("missing-workspace", 404)]
+    [InlineData("wrong-account", 404)]
+    [InlineData("foreign-owner", 404)]
+    [InlineData("wrong-edition", 409)]
+    public async Task Runner_grant_confirmation_rejects_unreviewed_or_mismatched_authority(string change, int status)
+    {
+        using Fixture fixture = new();
+        using CommunityStore community = fixture.CreateCommunityStore();
+        var (groups, request, _) = SeedRunnerGrantReview(fixture, community);
+        if (change == "no-agreement") request = request with { OwnerApproved = false };
+        if (change == "wrong-runner") request = request with { RunnerDossierId = groups.CreateRunner(new("subject-v2", "Rain")).DossierId };
+        if (change == "wrong-ticket") request = request with { RunnerTicketId = "another-ticket" };
+        if (change == "stale-brief") request = request with { BriefRevision = Guid.NewGuid().ToString("N") };
+        if (change == "stale-revision") request = request with { ExpectedRemoteRevision = 2 };
+        if (change == "wrong-token") request = request with { ExpectedServerToken = new string('0', 64) };
+        if (change == "wrong-digest") request = request with { ExpectedContinuationDigest = new string('0', 64) };
+        if (change == "missing-workspace") request = request with { WorkspaceId = "missing" };
+        if (change == "wrong-edition")
+        {
+            string ticket = community.GroupsById[request.GroupId].Memberships.Single(m => m.RunnerDossierId == request.RunnerDossierId).RunnerTicketId!;
+            community.RunnerBriefs[ticket] = community.RunnerBriefs[ticket] with { Edition = "sr6" };
+        }
+        if (change == "wrong-account")
+        {
+            lock (fixture.Store.Gate)
+            {
+                fixture.Store.InstallationsById["android-v2"] = fixture.Store.InstallationsById["android-v2"] with { UserId = "other-user" };
+                fixture.Store.GrantsById[Fixture.GrantId] = fixture.Store.GrantsById[Fixture.GrantId] with { UserId = "other-user" };
+            }
+        }
+        if (change == "foreign-owner")
+        {
+            var full = InstallLinkedWorkspaceSnapshotTransferTests.SampleContinuation("foreign-subject");
+            full = new(full.OwnerId, full.Workspace with { Id = new("foreign-workspace") }, []);
+            var foreign = fixture.WorkspaceSnapshots.UpsertForInstallation(
+                fixture.Store.InstallationsById["android-v2"] with { SubjectId = "foreign-subject" },
+                InstallLinkedWorkspaceSnapshotTransferTests.ToContinuationRecord(full), 0);
+            request = request with { WorkspaceId = foreign.WorkspaceId, ExpectedServerToken = foreign.ServerToken!,
+                ExpectedContinuationDigest = foreign.WorkspaceContinuationDigest! };
+        }
+        var result = await SendRunnerGrantReviewAsync(fixture, groups, request, confirm: true);
+        Assert.Equal(status, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)result).StatusCode);
+        Assert.Empty(community.RunnerGrantReviews);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Runner_grant_review_routes_require_proof_over_the_exact_confirmation_or_read_body(bool confirm)
+    {
+        using Fixture fixture = new();
+        using CommunityStore community = fixture.CreateCommunityStore();
+        var (groups, request, _) = SeedRunnerGrantReview(fixture, community);
+        var unsigned = new AndroidLinkedCampaignV2Controller(fixture.Service, groups, fixture.WorkspaceSnapshots)
+            { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+        Assert.Equal(401, Assert.IsType<ObjectResult>(confirm
+            ? unsigned.ConfirmRunnerGrantReview(request).Result : unsigned.GetRunnerGrantReview(request).Result).StatusCode);
+        string path = "/api/v2/android/linked/groups/runner-grant-review" + (confirm ? "/confirm" : "");
+        var original = confirm ? request with { OwnerApproved = false } : request;
+        var changed = confirm ? request : request with { RunnerTicketId = "another-ticket" };
+        var signed = fixture.Sign(path, JsonSerializer.Serialize(original, ContinuationWebJson));
+        var context = (signed with { Body = JsonSerializer.SerializeToUtf8Bytes(changed, ContinuationWebJson) }).CreateContext();
+        bool dispatched = false;
+        await fixture.InvokeAsync(context, _ => dispatched = true);
+        Assert.False(dispatched);
+        Assert.Equal(401, context.Response.StatusCode);
+        Assert.Empty(community.RunnerGrantReviews);
+    }
+
+    [Fact]
+    public async Task Runner_grant_review_primary_schema_preserves_bindings_on_a_fresh_store()
+    {
+        using Fixture fixture = new();
+        using var remote = new TeableRevisionStoreTests.Remote();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["CHUMMER_COMMUNITY_STORAGE_PROVIDER"] = "teable" }).Build();
+        using var primary = remote.Store();
+        using var community = new CommunityStore(configuration, NullLogger<CommunityStore>.Instance, primary);
+        var (groups, request, _) = SeedRunnerGrantReview(fixture, community);
+        var confirmed = Assert.IsType<OkObjectResult>(await SendRunnerGrantReviewAsync(fixture, groups, request, confirm: true));
+        var head = (await primary.ReadAsync("community"))!;
+        using var envelope = JsonDocument.Parse(head.Bytes);
+        Assert.Equal("chummer.hub.community-primary/v5", envelope.RootElement.GetProperty("schema").GetString());
+        using var coldPrimary = remote.Store();
+        using var cold = new CommunityStore(configuration, NullLogger<CommunityStore>.Instance, coldPrimary);
+        var reloaded = new GroupService(cold, new AccountService(cold));
+        Assert.Equal(confirmed.Value, Assert.IsType<OkObjectResult>(await SendRunnerGrantReviewAsync(fixture, reloaded, request)).Value);
+        Assert.Single(cold.RunnerGrantReviews);
+        // A v4 envelope cannot carry unrecognized bindings and silently downgrade them.
+        var downgraded = JsonNode.Parse(head.Bytes)!;
+        downgraded["schema"] = "chummer.hub.community-primary/v4";
+        await primary.CompareExchangeAsync("community", head, Guid.NewGuid(), JsonSerializer.SerializeToUtf8Bytes(downgraded));
+        using var rejectedPrimary = remote.Store();
+        Assert.Throws<InvalidDataException>(() => new CommunityStore(configuration, NullLogger<CommunityStore>.Instance, rejectedPrimary));
+    }
+
+    [Fact]
+    public async Task Runner_grant_review_rechecks_stored_revision_and_requires_fresh_agreement_on_the_same_runner()
+    {
+        using Fixture fixture = new();
+        using CommunityStore community = fixture.CreateCommunityStore();
+        var (groups, request, snapshot) = SeedRunnerGrantReview(fixture, community);
+        var first = Assert.IsType<AndroidLinkedRunnerGrantReviewResponse>(Assert.IsType<OkObjectResult>(
+            await SendRunnerGrantReviewAsync(fixture, groups, request, confirm: true)).Value);
+        var full = InstallLinkedWorkspaceSnapshotTransferTests.SampleContinuation("subject-v2");
+        full = full with { Workspace = full.Workspace with { LastUpdatedUtc = full.Workspace.LastUpdatedUtc.AddMinutes(1) } };
+        var changed = fixture.WorkspaceSnapshots.UpsertForInstallation(fixture.Store.InstallationsById["android-v2"],
+            InstallLinkedWorkspaceSnapshotTransferTests.ToContinuationRecord(full), snapshot.RemoteRevision, snapshot.ServerToken);
+        foreach (bool confirm in new[] { false, true })
+            Assert.Equal(409, Assert.IsType<ObjectResult>(await SendRunnerGrantReviewAsync(fixture, groups, request, confirm)).StatusCode);
+        var current = request with { ExpectedRemoteRevision = changed.RemoteRevision, ExpectedServerToken = changed.ServerToken!,
+            ExpectedContinuationDigest = changed.WorkspaceContinuationDigest! };
+        Assert.Equal(409, Assert.IsType<ObjectResult>(await SendRunnerGrantReviewAsync(fixture, groups, current)).StatusCode);
+        Assert.Equal(400, Assert.IsType<ObjectResult>(await SendRunnerGrantReviewAsync(fixture, groups,
+            current with { OwnerApproved = false }, confirm: true)).StatusCode);
+        var reviewed = Assert.IsType<AndroidLinkedRunnerGrantReviewResponse>(Assert.IsType<OkObjectResult>(
+            await SendRunnerGrantReviewAsync(fixture, groups, current, confirm: true)).Value);
+        Assert.Equal(first.ReviewId, reviewed.ReviewId);
+        Assert.Equal(first.Grants, reviewed.Grants);
+        Assert.Equal(2, reviewed.BindingVersion);
+        Assert.Single(community.RunnerGrantReviews);
+        Assert.Equal(reviewed, Assert.IsType<OkObjectResult>(await SendRunnerGrantReviewAsync(fixture, groups, current)).Value);
+    }
+
+    [Theory]
+    [InlineData("member")]
+    [InlineData("ticket")]
+    [InlineData("runner")]
+    [InlineData("installation")]
+    [InlineData("player-erasure")]
+    [InlineData("gm-erasure")]
+    public async Task Runner_grant_review_stops_after_revocation_or_erasure(string change)
+    {
+        using Fixture fixture = new();
+        using CommunityStore community = fixture.CreateCommunityStore();
+        var (groups, request, _) = SeedRunnerGrantReview(fixture, community);
+        Assert.IsType<OkObjectResult>(await SendRunnerGrantReviewAsync(fixture, groups, request, confirm: true));
+        var binding = Assert.Single(community.RunnerGrantReviews).Value;
+        if (change == "member") community.GroupsById[request.GroupId] = community.GroupsById[request.GroupId] with
+            { Memberships = community.GroupsById[request.GroupId].Memberships.Where(m => m.MembershipId != binding.MembershipId).ToArray() };
+        if (change == "ticket") community.RunnerTicketsById[binding.RunnerTicketId] = community.RunnerTicketsById[binding.RunnerTicketId] with { Status = "revoked" };
+        if (change == "runner") community.DossiersById[binding.RunnerDossierId] = community.DossiersById[binding.RunnerDossierId] with { Status = "archived" };
+        if (change.EndsWith("-erasure", StringComparison.Ordinal))
+        {
+            new CommunityAccountErasureService(community).Erase(change == "player-erasure" ? "subject-v2" : "gm");
+            Assert.Empty(community.RunnerGrantReviews);
+            using var cold = fixture.CreateCommunityStore();
+            Assert.Empty(cold.RunnerGrantReviews);
+        }
+        var result = await SendRunnerGrantReviewAsync(fixture, groups, request, afterProof: () =>
+        {
+            if (change == "installation") fixture.Store.InstallationsById["android-v2"] = fixture.Store.InstallationsById["android-v2"] with { Status = ClaimedInstallationStates.Revoked };
+        });
+        Assert.Equal(change == "installation" ? 401 : 404,
+            ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)result).StatusCode);
+    }
+
+    [Fact]
+    public async Task Runner_grant_review_rejects_reassignment_of_either_ticket_or_workspace()
+    {
+        using Fixture fixture = new();
+        using CommunityStore community = fixture.CreateCommunityStore();
+        var (groups, request, _) = SeedRunnerGrantReview(fixture, community);
+        Assert.IsType<OkObjectResult>(await SendRunnerGrantReviewAsync(fixture, groups, request, confirm: true));
+        var full = InstallLinkedWorkspaceSnapshotTransferTests.SampleContinuation("subject-v2");
+        full = new(full.OwnerId, full.Workspace with { Id = new("another-workspace") }, []);
+        var second = fixture.WorkspaceSnapshots.UpsertForInstallation(fixture.Store.InstallationsById["android-v2"],
+            InstallLinkedWorkspaceSnapshotTransferTests.ToContinuationRecord(full), 0);
+        Assert.Equal(409, Assert.IsType<ObjectResult>(await SendRunnerGrantReviewAsync(fixture, groups, request with
+        {
+            WorkspaceId = second.WorkspaceId, ExpectedServerToken = second.ServerToken!,
+            ExpectedContinuationDigest = second.WorkspaceContinuationDigest!
+        }, confirm: true)).StatusCode);
+        var group = groups.CreateGroup(new("gm", "Other campaign"));
+        var invite = groups.CreateJoinCode(group.GroupId, new("gm"));
+        var brief = groups.SaveRunnerBrief(group.GroupId, "gm", invite.Code, RunnerGrantBrief());
+        var runner = groups.CreateRunner(new("subject-v2", "Rain"));
+        var joined = groups.JoinGroup(new("subject-v2", invite.Code, runner.DossierId) { ReviewedBriefRevision = brief.Revision });
+        Assert.Equal(409, Assert.IsType<ObjectResult>(await SendRunnerGrantReviewAsync(fixture, groups, request with
+            { GroupId = group.GroupId, RunnerTicketId = joined.Memberships.Single(m => m.RunnerDossierId == runner.DossierId).RunnerTicketId!,
+                RunnerDossierId = runner.DossierId, BriefRevision = brief.Revision! }, confirm: true)).StatusCode);
+        Assert.Single(community.RunnerGrantReviews);
+    }
+
+    private static (GroupService Groups, AndroidLinkedV2RunnerGrantReviewConfirmationRequest Request,
+        InstallLinkedWorkspaceSnapshotRecord Snapshot) SeedRunnerGrantReview(Fixture fixture, CommunityStore community)
+    {
+        var accounts = new AccountService(community);
+        var groups = new GroupService(community, accounts);
+        var group = groups.CreateGroup(new("gm", "Grant review campaign"));
+        var invite = groups.CreateJoinCode(group.GroupId, new("gm"));
+        var brief = groups.SaveRunnerBrief(group.GroupId, "gm", invite.Code, RunnerGrantBrief());
+        var runner = groups.CreateRunner(new("subject-v2", "Rain"));
+        groups.JoinGroup(new("subject-v2", invite.Code, runner.DossierId) { ReviewedBriefRevision = brief.Revision });
+        // Unlike the legacy display tests, this path requires canonical user/subject agreement.
+        string userId = accounts.GetBySubject("subject-v2")!.UserId;
+        lock (fixture.Store.Gate)
+        {
+            fixture.Store.InstallationsById["android-v2"] = fixture.Store.InstallationsById["android-v2"] with { UserId = userId };
+            fixture.Store.GrantsById[Fixture.GrantId] = fixture.Store.GrantsById[Fixture.GrantId] with { UserId = userId };
+            fixture.Store.PersistLocked();
+        }
+        var snapshot = fixture.WorkspaceSnapshots.UpsertForInstallation(fixture.Store.InstallationsById["android-v2"],
+            InstallLinkedWorkspaceSnapshotTransferTests.ToContinuationRecord(
+                InstallLinkedWorkspaceSnapshotTransferTests.SampleContinuation("subject-v2")), 0);
+        string ticket = community.GroupsById[group.GroupId].Memberships.Single(m => m.RunnerDossierId == runner.DossierId).RunnerTicketId!;
+        return (groups, new("android-v2", group.GroupId, ticket, runner.DossierId, brief.Revision!, snapshot.WorkspaceId,
+            snapshot.RemoteRevision, snapshot.ServerToken!, snapshot.WorkspaceContinuationDigest!, true), snapshot);
+    }
+
+    private static async Task<IActionResult> SendRunnerGrantReviewAsync(Fixture fixture, GroupService groups,
+        AndroidLinkedV2RunnerGrantReviewConfirmationRequest request, bool confirm = false,
+        InstallLinkedWorkspaceSnapshotService? snapshots = null, Action? afterProof = null)
+    {
+        string path = "/api/v2/android/linked/groups/runner-grant-review" + (confirm ? "/confirm" : "");
+        var read = new AndroidLinkedV2RunnerGrantReviewRequest(request.InstallationId, request.GroupId, request.RunnerTicketId,
+            request.RunnerDossierId, request.BriefRevision, request.WorkspaceId, request.ExpectedRemoteRevision,
+            request.ExpectedServerToken, request.ExpectedContinuationDigest);
+        string body = confirm ? JsonSerializer.Serialize(request, ContinuationWebJson) : JsonSerializer.Serialize(read, ContinuationWebJson);
+        IActionResult? result = null;
+        await fixture.InvokeAsync(fixture.Sign(path, body).CreateContext(), http =>
+        {
+            afterProof?.Invoke();
+            var controller = new AndroidLinkedCampaignV2Controller(fixture.Service, groups, snapshots ?? fixture.WorkspaceSnapshots)
+                { ControllerContext = new() { HttpContext = http } };
+            result = confirm ? controller.ConfirmRunnerGrantReview(request).Result : controller.GetRunnerGrantReview(read).Result;
+            Assert.Contains("no-store", http.Response.Headers.CacheControl.ToString());
+        });
+        Assert.NotNull(result);
+        return result!;
+    }
+
+    [Theory]
     [InlineData("revoked")]
     [InlineData("expired")]
     [InlineData("outage")]
@@ -610,10 +1101,12 @@ public sealed class AndroidLinkedV2BearerProofTests
     [InlineData("status", false)]
     [InlineData("list", false)]
     [InlineData("groups", false)]
+    [InlineData("runner-grants", false)]
     [InlineData("erase", false)]
     [InlineData("status", true)]
     [InlineData("list", true)]
     [InlineData("groups", true)]
+    [InlineData("runner-grants", true)]
     [InlineData("erase", true)]
     public async Task Account_controller_outage_after_signed_admission_preserves_the_link(string action, bool throws)
     {
@@ -673,6 +1166,7 @@ public sealed class AndroidLinkedV2BearerProofTests
     [InlineData("status")]
     [InlineData("list")]
     [InlineData("groups")]
+    [InlineData("runner-grants")]
     [InlineData("erase")]
     public async Task Account_controller_still_rejects_revocation_after_signed_admission(string action)
     {
@@ -695,6 +1189,7 @@ public sealed class AndroidLinkedV2BearerProofTests
         "status" => "/api/v2/install-linking/grants/status",
         "list" => "/api/v2/install-linking/continuation/workspaces/list",
         "groups" => "/api/v2/android/linked/groups",
+        "runner-grants" => "/api/v2/android/linked/groups/runner-grants",
         "erase" => "/api/v2/android/linked/account/erase",
         _ => throw new ArgumentOutOfRangeException(nameof(action))
     };
@@ -710,6 +1205,8 @@ public sealed class AndroidLinkedV2BearerProofTests
             "list" => controller.ListClaimedInstallWorkspaces(new("android-v2")).Result,
             "groups" => new AndroidLinkedCampaignV2Controller(fixture.Service, null!)
                 { ControllerContext = new() { HttpContext = http } }.ListGroups(new("android-v2")).Result,
+            "runner-grants" => new AndroidLinkedCampaignV2Controller(fixture.Service, null!)
+                { ControllerContext = new() { HttpContext = http } }.GetRunnerGrants(new("android-v2", "group")).Result,
             "erase" => new AndroidLinkedAccountV2Controller(fixture.Service, null!)
                 { ControllerContext = new() { HttpContext = http } }.Erase(new("android-v2", "ERASE"), default)
                 .GetAwaiter().GetResult().Result,
@@ -1878,6 +2375,9 @@ public sealed class AndroidLinkedV2BearerProofTests
         Type[] requestTypes =
         [
             typeof(AndroidLinkedV2GrantRequest),
+            typeof(AndroidLinkedV2RunnerGrantsRequest),
+            typeof(AndroidLinkedV2RunnerGrantReviewRequest),
+            typeof(AndroidLinkedV2RunnerGrantReviewConfirmationRequest),
             typeof(AndroidLinkedV2GroupCreateRequest),
             typeof(AndroidLinkedV2GroupUpdateRequest),
             typeof(AndroidLinkedV2ChronicleDraftRequest),
@@ -2551,6 +3051,12 @@ public sealed class AndroidLinkedV2BearerProofTests
         public TimeProvider TimeProvider { get; }
         public CapturingLogger Logger { get; } = new();
         public OriginChapterAuthoringService CreateChapterAuthoring() => new(_configuration);
+
+        public CommunityStore CreateCommunityStore() => new(
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["CHUMMER_COMMUNITY_STORE_PATH"] = Path.Combine(_root, "community-store.json")
+            }).Build(), NullLogger<CommunityStore>.Instance);
 
         public void Reload()
         {

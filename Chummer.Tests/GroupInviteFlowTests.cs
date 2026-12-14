@@ -9,6 +9,9 @@ namespace Chummer.Tests;
 
 public sealed class GroupInviteFlowTests
 {
+    // Synthetic catalog identifiers; these tests do not assert a live catalog mapping.
+    private const string QualityId = "11111111-2222-4333-8444-555555555555";
+    private const string WareId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     [Fact]
     public void Invite_requires_owned_runner_and_persists_consumed_ticket()
     {
@@ -242,7 +245,12 @@ public sealed class GroupInviteFlowTests
             Assert.Equal(originalRunner, JsonSerializer.Serialize(store.DossiersById[runner.DossierId]));
 
             GroupRunnerBrief edited = groups.SaveRunnerBrief(group.GroupId, "subject.gm", invite.Code,
-                brief with { Metatype = "Human", OriginPrompt = "A new recruit.", BonusKarma = 0, BonusNuyen = 0 });
+                brief with
+                {
+                    Metatype = "Human", OriginPrompt = "A new recruit.", BonusKarma = 0, BonusNuyen = 0,
+                    QualitySelection = "Novacoke", QualityRequired = false, QualityRuleExceptions = new(),
+                    WareId = QualityId, WareRating = 3, WareRuleExceptions = new()
+                });
             Assert.NotEqual(brief.Revision, edited.Revision);
             AssertBrief(edited, groups.GetInviteBrief(invite.Code));
             AssertBrief(expected, groups.GetAcceptedBrief(group.GroupId, "subject.player"));
@@ -314,12 +322,67 @@ public sealed class GroupInviteFlowTests
                 saved with { AmendXml = "<!DOCTYPE chummer><chummer />" },
                 saved with { AmendXml = "<not-chummer />" },
                 saved with { BonusKarma = -1 },
-                saved with { Metatype = null, MetatypeRequired = true }
+                saved with { BonusKarma = 100000 },
+                saved with { BonusNuyen = -1 },
+                saved with { BonusNuyen = 1000000000 },
+                saved with { Edition = "sr4" },
+                saved with { Metatype = null, MetatypeRequired = true },
+                saved with { QualityId = "Addiction" },
+                saved with { QualityId = Guid.Empty.ToString("D") },
+                saved with { QualityId = " " + QualityId },
+                saved with { QualitySelection = new string('a', 121) },
+                saved with { QualitySelection = "Jazz\nbonus karma: 50" },
+                saved with { QualitySelection = " " },
+                saved with { QualityRequired = true, QualityRuleExceptions = null },
+                saved with { QualityId = null, QualityRequired = false, QualityRuleExceptions = null },
+                saved with { QualityId = null, QualitySelection = null, QualityRequired = true },
+                saved with { QualityId = null, QualitySelection = null, QualityRequired = false },
+                saved with { WareId = "Wired Reflexes" },
+                saved with { WareId = Guid.Empty.ToString("D") },
+                saved with { WareRating = 0 },
+                saved with { WareRating = 101 },
+                saved with { WareId = null, WareRuleExceptions = null },
+                saved with { WareId = null, WareRating = null }
             })
             {
                 Assert.Throws<ArgumentException>(() => groups.SaveRunnerBrief(group.GroupId, "gm", invite.Code, invalid));
                 Assert.Equal(saved, groups.GetInviteBrief(invite.Code));
             }
+        });
+    }
+
+    [Theory]
+    [InlineData("sr5")]
+    [InlineData("sr6")]
+    public void Required_quality_and_free_ware_keep_exact_choices_and_only_explicit_exceptions(string edition)
+    {
+        WithCommunity((_, groups) =>
+        {
+            var group = groups.CreateGroup(new("gm", "Required quality"));
+            var invite = groups.CreateJoinCode(group.GroupId, new("gm"));
+            var saved = groups.SaveRunnerBrief(group.GroupId, "gm", invite.Code, new GroupRunnerBrief
+            {
+                Edition = edition, QualityId = QualityId, QualitySelection = "Jazz", QualityRequired = true,
+                QualityRuleExceptions = new() { SuppressKarmaReward = true },
+                WareId = WareId, WareRating = null, WareRuleExceptions = new() { WaiveNuyenCost = true },
+                OtherGrants = "Addiction grants 99 bonus Karma and all ware ignores Essence."
+            });
+            var runner = groups.CreateRunnerForInvite(invite.Code, saved.Revision, new("player", "Rain"));
+            groups.JoinGroup(new("player", invite.Code, runner.DossierId) { ReviewedBriefRevision = saved.Revision });
+            var accepted = Assert.IsType<GroupRunnerBrief>(groups.GetAcceptedBrief(group.GroupId, "player"));
+            AssertBrief(saved, accepted);
+            Assert.Equal(0, accepted.BonusKarma);
+            Assert.Equal(0, accepted.BonusNuyen);
+            Assert.True(accepted.QualityRuleExceptions!.SuppressKarmaReward);
+            Assert.False(accepted.QualityRuleExceptions.WaiveKarmaCost);
+            Assert.False(accepted.QualityRuleExceptions.WaiveKarmaLimit);
+            Assert.True(accepted.WareRuleExceptions!.WaiveNuyenCost);
+            Assert.False(accepted.WareRuleExceptions.WaiveAvailabilityLimit);
+            Assert.False(accepted.WareRuleExceptions.WaiveLegality);
+            Assert.False(accepted.WareRuleExceptions.WaivePrerequisites);
+            Assert.False(accepted.WareRuleExceptions.WaiveEssenceCost);
+            Assert.Null(accepted.WareRating);
+            Assert.Equal($"{edition}.preview.v1", runner.RuleEnvironment.CompatibilityFingerprint);
         });
     }
 
@@ -331,6 +394,13 @@ public sealed class GroupInviteFlowTests
         OriginPrompt = "A former corporate courier who knows the city.",
         BonusKarma = 10,
         BonusNuyen = 5000,
+        QualityId = QualityId,
+        QualitySelection = "Jazz",
+        QualityRequired = true,
+        QualityRuleExceptions = new() { SuppressKarmaReward = true, WaiveKarmaLimit = true },
+        WareId = WareId,
+        WareRating = 2,
+        WareRuleExceptions = new() { WaiveNuyenCost = true, WaiveAvailabilityLimit = true },
         ExtraQuality = true,
         RuleAmendments = "Use the supplied skill amendments.",
         AmendFileName = "amend_skills.xml",
@@ -348,7 +418,17 @@ public sealed class GroupInviteFlowTests
         Assert.Equal(expected.OriginPrompt, actual.OriginPrompt);
         Assert.Equal(expected.BonusKarma, actual.BonusKarma);
         Assert.Equal(expected.BonusNuyen, actual.BonusNuyen);
+        Assert.Equal(expected.QualityId, actual.QualityId);
+        Assert.Equal(expected.QualitySelection, actual.QualitySelection);
+        Assert.Equal(expected.QualityRequired, actual.QualityRequired);
+        Assert.Equal(expected.QualityRuleExceptions, actual.QualityRuleExceptions);
+        Assert.Equal(expected.WareId, actual.WareId);
+        Assert.Equal(expected.WareRating, actual.WareRating);
+        Assert.Equal(expected.WareRuleExceptions, actual.WareRuleExceptions);
         Assert.Equal(expected.ExtraQuality, actual.ExtraQuality);
+        Assert.Equal(expected.RestrictedWareException, actual.RestrictedWareException);
+        Assert.Equal(expected.Gear, actual.Gear);
+        Assert.Equal(expected.OtherGrants, actual.OtherGrants);
         Assert.Equal(expected.RuleAmendments, actual.RuleAmendments);
         Assert.Equal(expected.AmendFileName, actual.AmendFileName);
         Assert.Equal(expected.AmendXml, actual.AmendXml);
