@@ -458,7 +458,7 @@
   document.querySelectorAll("[data-copy-input]").forEach((button) => {
     button.addEventListener("click", async () => {
       const target = document.getElementById(button.getAttribute("data-copy-input"));
-      if (!(target instanceof HTMLInputElement)) return;
+      if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
       try {
         await ChummerUi.copyToClipboard(target.value, button, "Copied");
       } catch {

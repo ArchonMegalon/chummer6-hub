@@ -29,6 +29,12 @@
 }
 else
 {
+    if (Model.InviteBrief is { } brief)
+    {
+        <section class="minimal-section" aria-label="Included with this invitation">
+            <partial name="_RunnerBrief" model="brief" />
+        </section>
+    }
     <section class="minimal-section" aria-labelledby="runner-choice-heading">
         <article class="minimal-lane-card">
             <span class="tag">Runner ticket</span>
@@ -37,6 +43,7 @@ else
             {
                 <form method="post" action="/groups/join/@Uri.EscapeDataString(Model.Invite.Code)" class="minimal-form">
                     @Html.AntiForgeryToken()
+                <input type="hidden" name="reviewedBriefRevision" value="@Model.InviteBrief?.Revision" />
                     <label>Runner
                         <select name="dossierId" required>
                             <option value="">Select a runner</option>
@@ -46,7 +53,7 @@ else
                             }
                         </select>
                     </label>
-                    <button class="button-like button-like--primary" type="submit">Join with this runner</button>
+                    <button class="button-like button-like--primary" type="submit">@(Model.InviteBrief is null ? "Join with this runner" : "Accept settings and join")</button>
                 </form>
             }
             else
@@ -62,6 +69,7 @@ else
             <h2 id="create-runner-heading">Create a runner</h2>
             <form method="post" action="/groups/join/@Uri.EscapeDataString(Model.Invite.Code)/runners" class="minimal-form">
                 @Html.AntiForgeryToken()
+                <input type="hidden" name="reviewedBriefRevision" value="@Model.InviteBrief?.Revision" />
                 <label>Runner handle<input name="runnerHandle" maxlength="64" required autocomplete="off" /></label>
                 <button class="button-like button-like--ghost" type="submit">Create runner</button>
             </form>

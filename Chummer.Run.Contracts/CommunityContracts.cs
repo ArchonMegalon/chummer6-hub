@@ -308,7 +308,10 @@ public sealed record CreateRunnerRequest(
 public sealed record JoinGroupByCodeRequest(
     [Required(AllowEmptyStrings = false), StringLength(128)] string SubjectId,
     [Required(AllowEmptyStrings = false), StringLength(128)] string Code,
-    [StringLength(128)] string? DossierId = null);
+    [StringLength(128)] string? DossierId = null)
+{
+    public string? ReviewedBriefRevision { get; init; }
+}
 
 public sealed record ChronicleProjectDto(
     string ChronicleProjectId,

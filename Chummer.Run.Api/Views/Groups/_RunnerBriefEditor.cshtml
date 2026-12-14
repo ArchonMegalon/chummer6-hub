@@ -1,0 +1,53 @@
+@model GroupBriefEditorModel
+@{
+    bool defaults = Model.InviteCode is null;
+    string group = Uri.EscapeDataString(Model.GroupId);
+    string action = defaults
+        ? $"/groups/{group}/runner-settings"
+        : $"/groups/{group}/invites/{Uri.EscapeDataString(Model.InviteCode!)}/runner-settings";
+    var rejected = ViewData["RejectedBrief"] as Chummer.Run.Api.Services.Community.GroupRunnerBrief;
+    bool retry = rejected is not null && (string?)ViewData["RejectedInvite"] == (Model.InviteCode ?? "");
+    var b = retry ? rejected! : Model.Brief;
+}
+<details class="minimal-disclosure" open="@retry">
+    <summary>@(defaults ? "Set defaults for new invites" : "Edit this invite")</summary>
+    <form method="post" action="@action" enctype="multipart/form-data" class="minimal-form minimal-form--panel">
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="Revision" value="@b.Revision" />
+        <p>@(defaults ? "New links start with these choices. Existing links keep their own settings." : "Anyone signed in with this link can see these choices. Changes only affect future joins.")</p>
+        <div class="minimal-form-grid">
+            <label>Edition
+                <select name="Edition">
+                    <option value="sr5" selected="@(b.Edition == "sr5")">SR5</option>
+                    <option value="sr6" selected="@(b.Edition == "sr6")">SR6</option>
+                </select>
+            </label>
+            <label>Metatype<input name="Metatype" value="@b.Metatype" maxlength="80" placeholder="Leave open or suggest a metatype" /></label>
+        </div>
+        <label><input name="MetatypeRequired" type="checkbox" value="true" checked="@b.MetatypeRequired" /> Require this metatype</label>
+        <label>Origin Dossier prompt
+            <textarea name="OriginPrompt" rows="4" maxlength="3000" placeholder="Who hired this runner? What do they owe the team?">@b.OriginPrompt</textarea>
+        </label>
+        <p class="minimal-caption">Write for the player. Keep GM secrets out of the invite. The player decides whether to use the prompt in a private draft.</p>
+        <fieldset class="minimal-gate-list">
+            <legend>Creation grants</legend>
+            <div class="minimal-form-grid">
+                <label>Bonus Karma<input type="number" min="0" max="99999" name="BonusKarma" value="@b.BonusKarma" required /></label>
+                <label>Bonus nuyen<input type="number" min="0" max="999999999" name="BonusNuyen" value="@b.BonusNuyen" required /></label>
+            </div>
+            <label><input type="checkbox" name="ExtraQuality" value="true" checked="@b.ExtraQuality" /> One extra quality</label>
+            <label><input type="checkbox" name="RestrictedWareException" value="true" checked="@b.RestrictedWareException" /> One restricted ware exception</label>
+            <label>Starting gear<input name="Gear" value="@b.Gear" maxlength="500" /></label>
+            <label>Other grants or requirements<textarea name="OtherGrants" rows="2" maxlength="1500">@b.OtherGrants</textarea></label>
+        </fieldset>
+        <label>Rule amendments<textarea name="RuleAmendments" rows="3" maxlength="3000" placeholder="Explain what changes at this table.">@b.RuleAmendments</textarea></label>
+        <details class="minimal-disclosure" open="@(b.AmendXml is not null)">
+            <summary>Attach or edit an amendment file</summary>
+            <p class="minimal-caption">Choose a UTF-8 amend_*.xml file up to 64 KiB, or enter its name and XML below. A chosen file replaces the text. Clear both fields to remove it.</p>
+            <label>Choose file<input type="file" name="amendFile" accept=".xml" /></label>
+            <label>File name<input name="AmendFileName" value="@b.AmendFileName" maxlength="100" placeholder="amend_skills.xml" /></label>
+            <label>Amendment XML<textarea name="AmendXml" rows="5" maxlength="65536" spellcheck="false">@b.AmendXml</textarea></label>
+        </details>
+        <button class="button-like button-like--primary" type="submit">@(defaults ? "Save defaults" : "Save for this link")</button>
+    </form>
+</details>

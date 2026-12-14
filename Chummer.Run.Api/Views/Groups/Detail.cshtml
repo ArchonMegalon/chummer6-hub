@@ -1,3 +1,4 @@
+@using Chummer.Run.Api.Services.Community
 @model GroupDetailPageViewModel
 @{
     ViewData["Title"] = Model.Group.Name;
@@ -33,6 +34,30 @@
         }
     </div>
 </section>
+
+@if (Model.AcceptedBrief is { } accepted && Model.Membership.RunnerTicketId is { } ticket)
+{
+    <section class="minimal-section" aria-label="Your runner settings">
+        <p class="eyebrow">Accepted with @Model.Membership.RunnerHandle</p>
+        <partial name="_RunnerBrief" model="accepted" />
+        @if (accepted.AmendFileName is not null)
+        {
+            <a class="button-like button-like--ghost" href="/groups/@Uri.EscapeDataString(Model.Group.GroupId)/my-amendment">Download @accepted.AmendFileName</a>
+        }
+        <details class="minimal-disclosure">
+            <summary>Start a private Origin Dossier for @Model.Membership.RunnerHandle</summary>
+            <form method="post" action="/groups/@Uri.EscapeDataString(Model.Group.GroupId)/my-origin-preview" class="minimal-form minimal-form--panel">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="revision" value="@accepted.Revision" />
+                <input type="hidden" name="ticketId" value="@ticket" />
+                <label>Your background<textarea name="playerNote" rows="4" maxlength="4000" placeholder="How did your runner end up here?"></textarea></label>
+                <label><input type="checkbox" name="ownerApproved" value="true" required /> Use the GM’s prompt, metatype and grants with my notes in a private draft.</label>
+                <p class="minimal-caption">Rule files stay separate. This saves a private preview without changing your character or sharing your notes.</p>
+                <button class="button-like button-like--primary" type="submit">Preview Origin Dossier</button>
+            </form>
+        </details>
+    </section>
+}
 
 @if (Model.CanManage || Model.ChronicleProjects.Count > 0)
 {
@@ -258,14 +283,20 @@
 
 @if (Model.CanManage)
 {
+    var defaults = Model.ManagerBriefs.GetValueOrDefault(Model.Group.GroupId) ?? new GroupRunnerBrief();
     <section class="minimal-section" aria-labelledby="invite-heading">
         <div class="minimal-section__heading">
             <div><p class="eyebrow">Invite links</p><h2 id="invite-heading">Bring players in</h2></div>
             <form method="post" action="/groups/@Uri.EscapeDataString(Model.Group.GroupId)/invites">
                 @Html.AntiForgeryToken()
-                <button class="button-like button-like--primary" type="submit">New invite link</button>
+                <input type="hidden" name="defaultsRevision" value="@defaults.Revision" />
+                <button class="button-like button-like--primary" type="submit" name="personal" value="true">New single-use link</button>
+                <button class="button-like button-like--ghost" type="submit" name="personal" value="false">New group link</button>
             </form>
         </div>
+        <p>Each new link includes your saved defaults. Edit a link before copying it to give one player a different metatype, Origin prompt, or starting grant.</p>
+        <p class="minimal-caption">Use a single-use link for personal instructions. Anyone with the link can sign in and read it until it closes.</p>
+        <partial name="_RunnerBriefEditor" model="new GroupBriefEditorModel(Model.Group.GroupId, null, defaults)" />
         <div class="minimal-lane-grid minimal-platform-list">
             @foreach (var invite in Model.JoinCodes)
             {
@@ -274,7 +305,16 @@
                     && (invite.MaxUses is null || invite.Uses < invite.MaxUses);
                 <article class="minimal-lane-card">
                     <span class="tag">@(active ? "Active" : "Closed")</span>
-                    <h2>Player invite</h2>
+                    <h2>@(invite.MaxUses == 1 ? "Single-use invite" : "Group invite")</h2>
+                    @if (active)
+                    {
+                        var settings = Model.ManagerBriefs.GetValueOrDefault(invite.JoinCodeId) ?? new GroupRunnerBrief();
+                        if (settings.Revision is not null)
+                        {
+                            <p>@settings.Edition.ToUpperInvariant() · @(settings.Metatype ?? "Any metatype") · +@settings.BonusKarma Karma · +@settings.BonusNuyen.ToString("N0") ¥</p>
+                        }
+                        <partial name="_RunnerBriefEditor" model="new GroupBriefEditorModel(Model.Group.GroupId, invite.Code, settings)" />
+                    }
                     <p>@invite.Uses use@(invite.Uses == 1 ? string.Empty : "s") · expires @(invite.ExpiresAtUtc?.ToString("d MMM yyyy") ?? "never")</p>
                     <label class="invite-link-label">Invite link<input id="invite-@invite.JoinCodeId" value="@invite.InviteUrl" readonly /></label>
                     <div class="minimal-actions">
