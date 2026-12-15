@@ -4,6 +4,7 @@
     ViewData["Chrome"] = Model.Chrome;
     ViewData["SurfaceClass"] = "surface-downloads surface-minimal";
 
+    ViewData["CompactReleaseNotice"] = true;
     var release = Model.ReleaseExperience;
     var recommended = release.Recommended;
     var requestedPlatformUnavailable = !release.RequestedPlatformHasPublicDownload
@@ -19,6 +20,8 @@
     var stableAndNightlyMatch = stable is not null
         && nightly is not null
         && string.Equals(stable.Artifact.Id, nightly.Artifact.Id, StringComparison.OrdinalIgnoreCase);
+    var unsignedPreview = Model.Manifest.Message?.StartsWith("Unsigned Windows-only preview.", StringComparison.Ordinal) == true;
+    ViewData["UnsignedWindowsPreview"] = unsignedPreview;
     var otherPlatformOptions = release.OtherPlatforms
         .Concat(requestedPlatformUnavailable && recommended is not null ? new[] { recommended } : Array.Empty<ReleaseOptionViewModel>())
         .Concat(release.ManualPackages)
@@ -138,28 +141,25 @@
 <section class="minimal-page-hero downloads-simple-hero">
     <div>
         <h1>Downloads</h1>
-        <p>Download Chummer from the current release page. Chummer selects the best installer when it can. Other downloads stay below.</p>
-        <p class="muted-copy">@(Model.Manifest.Downloads.Count == 0
-            ? "No public installer listed"
-            : Model.ReleaseTruthProjection?.AvailabilityClaimsAllowed == true
-                ? "Current public installer"
-                : "Installer listed for review")</p>
-        <p class="muted-copy downloads-version">@VersionText(recommended, Model.Manifest, isStableRelease)</p>
+        @if (requestedPlatformUnavailable && Model.Manifest.Downloads.Count > 0)
+        {
+            <p>No installer for @release.RequestedPlatformLabel is listed.</p>
+        }
         <span data-downloads-release-version="@ManifestVersionText(Model.Manifest)"
               data-downloads-release-generation="@ManifestGenerationId(Model.Manifest)"
               data-downloads-public-count="@Model.Manifest.Downloads.Count"
               hidden>@ManifestVersionText(Model.Manifest) | Generation @ManifestGenerationId(Model.Manifest) | Public downloads @Model.Manifest.Downloads.Count</span>
-        <p class="muted-copy"><a class="inline-link" href="/now">Release notes and known issues</a></p>
-        <p class="muted-copy">
-            Claim your copy only if you want this install attached to your account.
-            <span class="sr-only">attach this installed copy to your account later when you need continuity.</span>
-        </p>
+        @if (Model.Manifest.Downloads.Count == 0)
+        {
+            <p class="muted-copy downloads-version">@VersionText(null, Model.Manifest, isStableRelease)</p>
+        }
+        <a class="inline-link" href="/now">Release notes and known issues</a>
     </div>
 </section>
 
 @if (Model.Manifest.Downloads.Count == 0)
 {
-    <section class="minimal-empty">
+    <section class="minimal-empty" aria-label="No public installer listed">
         <h2>No public build is available right now</h2>
         <p>@PublicDownloadText(string.IsNullOrWhiteSpace(Model.Manifest.Message) ? emptyDownloadMessage : Model.Manifest.Message)</p>
         <a class="button-like button-like--primary" href="/help">Help</a>
@@ -167,28 +167,20 @@
 }
 else
 {
-    @if (Model.Manifest.Message?.StartsWith("Unsigned Windows-only preview.", StringComparison.Ordinal) == true)
+    @if (unsignedPreview && Model.ReleaseTruthProjection?.ReviewRequiredPublicByteHandoffsAllowed != true)
     {
-        <p class="muted-copy" data-publication-profile="windows_unsigned_preview_v1">@Model.Manifest.Message</p>
+        <p class="muted-copy">Unsigned Windows preview. Windows and SR6 testing is incomplete.</p>
     }
-    <section class="downloads-choice-list minimal-lane-grid" aria-label="Downloads">
-        <article class="downloads-choice-card" id="stable">
-            <div>
-                <span>Stable</span>
-                <h2>@(stable is null ? $"{release.RequestedPlatformLabel} unavailable" : stable.PlatformLabel)</h2>
-                <p>@(stable is null ? "No Stable build on this shelf." : "Stable release.")</p>
-                @if (stable is not null)
-                {
+    <section class="downloads-choice-list" aria-label="Downloads">
+        @if (stable is not null)
+        {
+            var previewHref = Model.ReviewRequiredPublicByteHandoffHref(stable);
+            <article class="downloads-choice-card" id="stable">
+                <div>
+                    <span>Stable</span>
+                    <h2>@stable.PlatformLabel</h2>
                     <p class="muted-copy downloads-version">@VersionText(stable, Model.Manifest, isStableRelease)</p>
-                }
-            </div>
-            @if (stable is null)
-            {
-                <a class="button-like button-like--primary" href="#other-downloads">Other downloads</a>
-            }
-            else
-            {
-                var previewHref = Model.ReviewRequiredPublicByteHandoffHref(stable);
+                </div>
                 <a class="button-like button-like--primary"
                    href="@(previewHref ?? stable.DispatchHref)"
                    data-download-action="download-artifact"
@@ -202,27 +194,25 @@ else
                    data-analytics-event="downloads_stable_install"
                    data-analytics-surface="minimal_downloads"
                    data-analytics-label="@stable.PlatformLabel">@ButtonText(stable)</a>
-            }
-        </article>
-
-        <article class="downloads-choice-card" id="nightly">
-            <div>
-                <span>Nightly</span>
-                <h2>@(nightly is null || stableAndNightlyMatch ? "No newer build" : nightly.PlatformLabel)</h2>
-                <p>@(nightly is null || stableAndNightlyMatch ? "No newer Nightly right now." : "Preview build. Review required.")</p>
-                @if (nightly is not null && !stableAndNightlyMatch)
-                {
+            </article>
+        }
+        @if (nightly is not null && !stableAndNightlyMatch)
+        {
+            var previewHref = Model.ReviewRequiredPublicByteHandoffHref(nightly);
+            <article class="downloads-choice-card" id="nightly">
+                <div>
+                    @if (releaseNeedsReview)
+                    {
+                        <span>Preview</span>
+                    }
+                    else
+                    {
+                        <span>Nightly</span>
+                    }
+                    <h2>@nightly.PlatformLabel</h2>
                     <p class="muted-copy downloads-version">@VersionText(nightly, Model.Manifest, isStableRelease)</p>
-                }
-            </div>
-            @if (nightly is null || stableAndNightlyMatch)
-            {
-                <a class="button-like button-like--secondary" href="@(stable is null ? "#other-downloads" : "#stable")">@(stable is null ? "Other downloads" : "Use Stable")</a>
-            }
-            else
-            {
-                var previewHref = Model.ReviewRequiredPublicByteHandoffHref(nightly);
-                <a class="button-like button-like--secondary"
+                </div>
+                <a class="button-like @(stable is null ? "button-like--primary" : "button-like--secondary")"
                    href="@(previewHref ?? nightly.DispatchHref)"
                    data-download-action="download-artifact"
                    data-download-artifact="@nightly.Artifact.Id"
@@ -235,11 +225,16 @@ else
                    data-analytics-event="downloads_nightly_install"
                    data-analytics-surface="minimal_downloads"
                    data-analytics-label="@nightly.PlatformLabel">@ButtonText(nightly)</a>
-            }
-        </article>
-
+            </article>
+        }
     </section>
-
+    @if (unsignedPreview)
+    {
+        <details class="details-drawer">
+            <summary>Preview limitations</summary>
+            <p class="muted-copy" data-publication-profile="windows_unsigned_preview_v1">@Model.Manifest.Message</p>
+        </details>
+    }
     @if (hasOtherDownloads)
     {
         <details class="details-drawer downloads-other-platforms" id="other-downloads">
@@ -269,7 +264,6 @@ else
                         <div>
                             <span>@option.PlatformLabel</span>
                             <h2>@option.HeadLabel</h2>
-                            <p>Only if you need this platform.</p>
                             <p class="muted-copy downloads-version">@VersionText(option, Model.Manifest, isStableRelease)</p>
                         </div>
                         <a class="button-like button-like--ghost"

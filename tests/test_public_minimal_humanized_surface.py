@@ -168,12 +168,11 @@ def test_downloads_and_status_clean_dynamic_release_copy_before_rendering() -> N
         "Nothing stale will be offered as a substitute.",
         "No current build has passed release verification yet. Please check again later.",
         "@PublicDownloadText(string.IsNullOrWhiteSpace(Model.Manifest.Message) ? emptyDownloadMessage : Model.Manifest.Message)",
-        "var releaseNeedsReview = NeedsReview(Model.Manifest) || !isStableRelease;",
+        "var releaseNeedsReview = Model.ReleaseTruthProjection?.ReviewBannerRequired != false || !isStableRelease;",
         "var nightly = releaseNeedsReview",
         "stableAndNightlyMatch",
-        "No newer Nightly right now.",
-        "static bool NeedsReview(PublicReleaseManifestDto manifest)",
-        "static bool IsPublicStableRelease(PublicReleaseManifestDto manifest)",
+        "@if (nightly is not null && !stableAndNightlyMatch)",
+        "var isStableRelease = Model.ReleaseTruthProjection?.StableClaimsAllowed == true;",
         "static string PublicStatusText(string? value)",
         "var humanized = UndetectableHumanizerCopyAdapter.Humanize(value);",
         'return humanized.Replace("Open help", "Use Help", StringComparison.OrdinalIgnoreCase);',
@@ -1047,20 +1046,27 @@ def test_account_access_surface_prioritizes_installs_over_internal_sync_noise() 
 def test_downloads_surface_hides_account_handoff_noise() -> None:
     downloads = read("Chummer.Run.Api/Views/PublicLanding/Downloads.cshtml")
 
-    assert "Stable" in downloads
-    assert "Nightly" in downloads
+    assert "<span>Stable</span>" in downloads
+    assert "<span>Nightly</span>" in downloads
+    assert "<span>Preview</span>" in downloads
+    assert 'aria-label="No public installer listed"' in downloads
     assert "Linux" in downloads
     assert "Build from source" in downloads
-    assert "Download Chummer from the current release page." in downloads
-    assert "Chummer selects the best installer when it can. Other downloads stay below." in downloads
-    assert "attach this installed copy to your account" in downloads
-    assert "Stable release." in downloads
-    assert "var releaseNeedsReview = NeedsReview(Model.Manifest) || !isStableRelease;" in downloads
+    assert "Download Chummer from the current release page." not in downloads
+    assert "Claim your copy" not in downloads
+    assert "attach this installed copy to your account" not in downloads
+    assert 'ViewData["CompactReleaseNotice"] = true;' in downloads
+    assert 'data-publication-profile="windows_unsigned_preview_v1"' in downloads
+    assert 'data-downloads-release-generation=' in downloads
+    assert 'data-downloads-public-count=' in downloads
+    assert "var releaseNeedsReview = Model.ReleaseTruthProjection?.ReviewBannerRequired != false || !isStableRelease;" in downloads
     assert "var stable = isStableRelease && !requestedPlatformUnavailable ? recommended : null;" in downloads
     assert "var nightly = releaseNeedsReview" in downloads
-    assert "static bool NeedsReview(PublicReleaseManifestDto manifest)" in downloads
-    assert "static bool IsPublicStableRelease(PublicReleaseManifestDto manifest)" in downloads
-    assert "No Stable build on this shelf." in downloads
+    assert "No Stable build on this shelf." not in downloads
+    assert '@if (stable is not null)' in downloads
+    assert '@if (nightly is not null && !stableAndNightlyMatch)' in downloads
+    assert 'Model.ReviewRequiredPublicByteHandoffHref(nightly)' in downloads
+    assert 'href="@(previewHref ?? nightly.DispatchHref)"' in downloads
     assert "<summary>Other downloads</summary>" in downloads
     assert "showLinuxSourcePrimary" in downloads
     assert "No sudo. Updates default to notify." in downloads
@@ -1070,8 +1076,12 @@ def test_downloads_surface_hides_account_handoff_noise() -> None:
     assert "FirstOrDefault(IsNightly)" in downloads
     assert "static bool IsNightly(ReleaseOptionViewModel option)" in downloads
     assert 'value.Contains("nightly", StringComparison.OrdinalIgnoreCase)' in downloads
-    assert "No newer Nightly right now." in downloads
-    assert "Preview build. Review required." in downloads
+    assert "No newer Nightly right now." not in downloads
+    assert "Unsigned Windows preview" in downloads
+    banner = read("Chummer.Run.Api/Views/Shared/_ReleaseTruthProjection.cshtml")
+    assert 'ViewData["UnsignedWindowsPreview"] = unsignedPreview;' in downloads
+    assert 'ViewData["UnsignedWindowsPreview"] is true ? "Unsigned Windows preview." : "Preview only."' in banner
+    assert 'data-release-lane="nightly"' in downloads
     assert "Pick one." not in downloads
     assert "Chummer picks the right installer for this browser." not in downloads
     assert "Nightly currently matches Stable" not in downloads
@@ -2285,7 +2295,7 @@ def test_public_release_copy_uses_install_notes_instead_of_issue_checking_langua
         assert forbidden not in combined
 
     assert "see install notes" in shelf
-    assert "current package, setup help" in now
+    assert "Model.ReleaseExperience.ReleaseNotesSummary" in now
     assert "Install notes and help" in now
     assert "current package and setup help" in faq
     assert "easier to use" in feature_live
@@ -2321,23 +2331,37 @@ def test_now_page_cleans_dynamic_public_copy_before_rendering() -> None:
         assert forbidden not in now
 
 
-def test_now_page_only_uses_handoff_heading_for_published_gold_release() -> None:
+def test_now_and_downloads_only_offer_stable_when_the_release_authority_allows_it() -> None:
     now = read("Chummer.Run.Api/Views/PublicLanding/Now.cshtml")
-
-    assert "static bool IsPublishedStableRelease(PublicReleaseManifestDto releaseManifest)" in now
-    assert 'string.Equals((releaseManifest.SupportabilityState ?? string.Empty).Trim(), "gold_supported", StringComparison.OrdinalIgnoreCase)' in now
-    assert 'string.Equals((releaseManifest.Status ?? string.Empty).Trim(), "published", StringComparison.OrdinalIgnoreCase)' in now
-    assert "var isStableRelease = IsPublishedStableRelease(manifest);" in now
-    assert "var currentReleaseHeading = isStableRelease" in now
-
-
-def test_downloads_surface_requires_published_gold_release_before_stable_lane() -> None:
     downloads = read("Chummer.Run.Api/Views/PublicLanding/Downloads.cshtml")
+    contract = read("Chummer.Run.Contracts/PublicReleaseTruthProjectionContracts.cs")
+    availability = contract.split("public bool AvailabilityClaimsAllowed =>", 1)[1].split(";", 1)[0]
+    stable = contract.split("public bool StableClaimsAllowed =>", 1)[1].split(";", 1)[0]
 
-    assert "static bool IsPublicStableRelease(PublicReleaseManifestDto manifest)" in downloads
-    assert 'var supportabilityState = (manifest.SupportabilityState ?? string.Empty).Trim();' in downloads
-    assert 'if (!string.Equals(supportabilityState, "gold_supported", StringComparison.OrdinalIgnoreCase))' in downloads
-    assert 'return string.Equals(status, "published", StringComparison.OrdinalIgnoreCase);' in downloads
+    assert "AuthorityBound" in availability and "ProjectionShapeValid" in availability
+    assert 'string.Equals(ReleaseStatus, "published", StringComparison.Ordinal)' in availability
+    assert "AvailabilityClaimsAllowed" in stable
+    assert 'string.Equals(ReleaseDecisionStatus, "stable_ready", StringComparison.Ordinal)' in stable
+    assert 'string.Equals(SupportabilityState, "gold_supported", StringComparison.Ordinal)' in stable
+    for view in (now, downloads):
+        assert "var isStableRelease = Model.ReleaseTruthProjection?.StableClaimsAllowed == true;" in view
+        assert '<partial name="_ReleaseTruthProjection" model="Model.ReleaseTruthProjection" />' in view
+    assert "var stable = isStableRelease && !requestedPlatformUnavailable ? recommended : null;" in downloads
+    assert "var currentReleaseHeading = !availabilityClaimsAllowed" in now
+    assert ': isStableRelease' in now and '? "Stable release"' in now
+
+
+def test_now_gates_install_advice_and_gives_release_status_once() -> None:
+    now = read("Chummer.Run.Api/Views/PublicLanding/Now.cshtml")
+    assert 'ViewData["CompactReleaseNotice"] = true;' in now
+    assert now.count("@currentReleaseHeading") == 1
+    assert "var availabilityClaimsAllowed = Model.ReleaseTruthProjection?.AvailabilityClaimsAllowed == true;" in now
+    assert 'availabilityClaimsAllowed ? ContextualPreviewHref("/downloads") : "/status"' in now
+    assert "Authority review required" not in now
+    assert "Release authority has not approved" not in now
+    for name in ("ReleaseNotesSummary", "UpdatePostureSummary"):
+        before = now.split(f"@PublicNowText(Model.ReleaseExperience.{name})", 1)[0]
+        assert "}" not in before.rsplit("@if (availabilityClaimsAllowed)", 1)[1]
 
 
 def test_shared_public_panels_clean_dynamic_copy_before_rendering() -> None:
@@ -2694,7 +2718,6 @@ def test_public_guest_account_copy_prefers_claim_your_copy_language() -> None:
 
     for expected in (
         "Claim your copy only when you want continuity between installs, recovery, and support.",
-        "Claim your copy only if you want this install attached to your account.",
         "Claim your copy for saved pages",
         "Claim your copy when you want your private pages together with public pages",
         "Claim your copy only when you want private return paths and creator- or campaign-owned next steps.",

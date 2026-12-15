@@ -1,13 +1,13 @@
 @model NowPageViewModel
 @{
-    var manifest = Model.Manifest;
+    ViewData["CompactReleaseNotice"] = true;
 
     var isStableRelease = Model.ReleaseTruthProjection?.StableClaimsAllowed == true;
     var availabilityClaimsAllowed = Model.ReleaseTruthProjection?.AvailabilityClaimsAllowed == true;
     var currentReleaseHeading = !availabilityClaimsAllowed
-        ? "Release review"
+        ? "Release status"
         : isStableRelease
-            ? "Current handoff"
+            ? "Stable release"
             : "Current release";
     ViewData["Title"] = currentReleaseHeading;
     ViewData["Chrome"] = Model.Chrome;
@@ -41,10 +41,6 @@
         .ToArray();
     var signedInBenefits = Model.SignedInPreview.ToArray();
     var guestNeedsInstallGate = !Model.Chrome.Authenticated && !string.IsNullOrWhiteSpace(Model.ReleaseExperience.GuestGatePrimaryHref);
-    var currentReleaseLabel = availabilityClaimsAllowed
-        ? Model.ReleaseTruth.VerifiedDateLabel
-        : "Authority review required";
-
     static string PublicNowText(string? value) => UndetectableHumanizerCopyAdapter.Humanize(value);
 
     string ContextualPreviewHref(string? href)
@@ -66,50 +62,45 @@
 
 <section class="minimal-page-hero route-anchor-target" id="public-shipped-closeout">
     <div>
-        <p class="eyebrow">@currentReleaseHeading</p>
         <h1>@currentReleaseHeading</h1>
-        <p>@(availabilityClaimsAllowed ? "Use this page when you want the short answer before you install." : "Use this page to inspect release status while installer availability is under review.")</p>
+        @if (availabilityClaimsAllowed)
+        {
+            <p>@PublicNowText(Model.ReleaseTruth.VerifiedDateLabel)</p>
+        }
         @if (fromChangelogAlias)
         {
             <details class="minimal-help-card__details">
                 <summary>You followed an old link</summary>
-                <p>Release notes moved to <a class="inline-link" href="/changelog">Changelog</a>. This page stays focused on the short answer: install now, wait, or get help first.</p>
-                <ul>
-                    <li><a class="inline-link" href="/changelog">Open changelog</a></li>
-                    <li><a class="inline-link" href="/participate">Open Participate</a></li>
-                    <li><a class="inline-link" href="/help">Open help</a></li>
-                </ul>
+                <p>Read the <a class="inline-link" href="/changelog">changelog</a> for release notes.</p>
             </details>
         }
-    </div>
-    <div class="minimal-status-pill">
-        <span>@(availabilityClaimsAllowed ? "Current app" : "Release review")</span>
-        <strong>@currentReleaseLabel</strong>
     </div>
 </section>
 
 <section class="minimal-section minimal-section--tight">
     <div class="minimal-lane-grid">
         <article class="minimal-lane-card">
-            <span>@(availabilityClaimsAllowed ? "Install" : "Review required")</span>
-            <h2>@(availabilityClaimsAllowed ? "Start from downloads." : "Check release status before installing.")</h2>
-            <p>@(availabilityClaimsAllowed ? "Downloads has the current package, setup help, and the shortest path to a real first launch from the current downloads page." : "Release authority has not approved a current installer handoff. Downloads remains inspectable without an availability claim.")</p>
-            <p>@(availabilityClaimsAllowed
-                ? PublicNowText(Model.ReleaseExperience.ReleaseNotesSummary)
-                : "Published release notes remain inspectable without asserting that an installer is ready.")</p>
+            @if (availabilityClaimsAllowed)
+            {
+                <h2>What’s new</h2>
+                <p>@PublicNowText(Model.ReleaseExperience.ReleaseNotesSummary)</p>
+            }
+            else
+            {
+                <h2>Before you install</h2>
+                <p>Check which platforms are supported and whether you should wait for a stable release.</p>
+            }
             <div class="minimal-actions">
-                <a class="button-like button-like--primary" href="@(availabilityClaimsAllowed ? ContextualPreviewHref("/downloads") : "/status")">@(availabilityClaimsAllowed ? "Download Chummer" : "Open release status")</a>
+                <a class="button-like button-like--primary" href="@(availabilityClaimsAllowed ? ContextualPreviewHref("/downloads") : "/status")">@(availabilityClaimsAllowed ? "Download Chummer" : "Check release status")</a>
             </div>
         </article>
         <article class="minimal-lane-card">
-            <span>Need help</span>
-            <h3>Install notes and help</h3>
-            <h2>Use help before you guess.</h2>
-            <p>Install notes, updates, and support stay close to the install path.</p>
+            <h2>Install notes and help</h2>
             <p>@PublicNowText(Model.ReleaseExperience.KnownIssuesLabel)</p>
-            <p>@(availabilityClaimsAllowed
-                ? PublicNowText(Model.ReleaseExperience.UpdatePostureSummary)
-                : "Updater availability is withheld until release authority leaves review-required status.")</p>
+            @if (availabilityClaimsAllowed)
+            {
+                <p>@PublicNowText(Model.ReleaseExperience.UpdatePostureSummary)</p>
+            }
             <div class="minimal-actions">
                 <a class="button-like button-like--ghost" href="/help">Open help</a>
             </div>
@@ -121,9 +112,7 @@
 {
 <section class="minimal-section" id="now-details">
     <div class="minimal-section__lead">
-        <p class="eyebrow">What matters now</p>
-        <h2>Three things to know first</h2>
-        <p>These cards cover builder results, rule explanations, and saved work after changes.</p>
+        <h2>What you can do</h2>
     </div>
     <div class="minimal-lane-grid">
         @foreach (var card in Model.ProofModules)
@@ -176,32 +165,28 @@
 }
 
 <section class="minimal-section minimal-section--tight">
-        <div class="minimal-section__lead">
-            <p class="eyebrow">Account is optional</p>
-            <h2>Keep installs and support history together</h2>
-            <p>@(availabilityClaimsAllowed
-                ? "Use an account only if you want your installs and support history in one place. If you want a quick tour before building from scratch, start from Home after the first launch."
-                : "Account and support history remain available, but they do not establish installer availability. Check release status before starting or updating a copy.")</p>
-        </div>
-    @if (availabilityClaimsAllowed && signedInBenefits.Length > 0)
-    {
-        <div class="minimal-help-grid">
-            @foreach (var overlay in signedInBenefits)
+    <details class="minimal-details">
+        <summary>Manage installs and support requests</summary>
+        @if (availabilityClaimsAllowed && signedInBenefits.Length > 0)
+        {
+            <div class="minimal-help-grid">
+                @foreach (var overlay in signedInBenefits)
+                {
+                    <article class="minimal-help-card">
+                        <h3>@PublicNowText(overlay.Title)</h3>
+                    </article>
+                }
+            </div>
+        }
+        <div class="minimal-actions">
+            <a class="button-like button-like--primary" href="@(Model.Chrome.Authenticated ? "/home" : "/signup?next=/home")">
+                @(Model.Chrome.Authenticated ? "Open home" : "Create account")
+            </a>
+            @if (!Model.Chrome.Authenticated)
             {
-                <article class="minimal-help-card">
-                    <h3>@PublicNowText(overlay.Title)</h3>
-                </article>
+                <a class="button-like button-like--ghost" href="/login?next=/home">Sign in</a>
             }
         </div>
-    }
-    <div class="minimal-actions">
-        <a class="button-like button-like--primary" href="@(Model.Chrome.Authenticated ? "/home" : "/signup?next=/home")">
-            @(Model.Chrome.Authenticated ? "Open home" : "Claim your copy")
-        </a>
-        @if (!Model.Chrome.Authenticated)
-        {
-            <a class="button-like button-like--ghost" href="/login?next=/home">Open Chummer</a>
-        }
-    </div>
-    <p class="muted-copy">Still deciding? <a class="inline-link" href="@ContextualPreviewHref("/downloads")">Open downloads</a> or <a class="inline-link" href="/what-is-chummer">read the product story</a>.</p>
+    </details>
+    <p class="muted-copy"><a class="inline-link" href="@ContextualPreviewHref("/downloads")">View downloads</a> · <a class="inline-link" href="/what-is-chummer">About Chummer</a></p>
 </section>

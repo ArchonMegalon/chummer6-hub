@@ -8,7 +8,8 @@
         <p class="hub-release-notice" data-release-truth-banner="@Model.ReleaseDecisionStatus" role="status">
             @if (Model.ReviewRequiredPublicByteHandoffsAllowed)
             {
-                <strong>Preview only.</strong> <text>Check compatibility before installing. Windows and SR6 testing is still in progress.</text>
+                <strong>@(ViewData["UnsignedWindowsPreview"] is true ? "Unsigned Windows preview." : "Preview only.")</strong>
+                <text>Check compatibility before installing. Windows and SR6 testing is still in progress.</text>
             }
             else
             {
