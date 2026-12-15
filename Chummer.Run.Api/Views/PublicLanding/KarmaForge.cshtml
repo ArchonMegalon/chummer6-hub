@@ -4,220 +4,33 @@
     ViewData["Title"] = UndetectableHumanizerCopyAdapter.Humanize(Model.Heading);
     ViewData["Chrome"] = Model.Chrome;
     ViewData["SurfaceClass"] = "surface-karma-forge surface-minimal";
-    ViewData["ContextSidebarHeading"] = "Request sections";
-    ViewData["ContextSidebarSummary"] = "Use the section links to send a table problem and see the next step.";
-    ViewData["ContextSidebarLinks"] = new[]
-    {
-        new PublicNavigationLink("Request form", "#karma-forge-intake"),
-        new PublicNavigationLink("What happens next", "#external-stages"),
-        new PublicNavigationLink("Track questions", "#track-questions"),
-        new PublicNavigationLink("Likely outcomes", "#candidate-decisions"),
-        new PublicNavigationLink("Saved requests", "#recent-packets"),
-    };
     bool hasErrors = Model.Form.ValidationErrors.Count > 0;
-    var historyHref = Model.Form.Authenticated
-        ? "#recent-packets"
-        : "/signup?next=%2Fparticipate%2Fkarma-forge";
-    var historyLabel = Model.Form.Authenticated
-        ? "Open my requests"
-        : "Create account for saved requests";
-    var historyTitle = Model.Form.Authenticated
-        ? "Open your recent requests"
-        : "Create an account only if you want saved requests";
-    var historySummary = Model.Form.Authenticated
-        ? "Your saved requests and next steps stay together."
-        : "The public request form works without an account. Sign in only if you want saved requests.";
-    var routeChoices = new[]
-    {
-        new
-        {
-            Badge = "Request",
-            Title = "Submit a rules or table problem",
-            Summary = "Use this page when something at the table slows play, causes confusion, or needs a Chummer fix.",
-            Href = "#karma-forge-intake",
-            Label = "Start request",
-            Details = new[] { "Describe the problem", "Pick the edition", "Send it" }
-        },
-        new
-        {
-            Badge = "Roadmap",
-            Title = "Open the roadmap only if you want the larger plan",
-            Summary = "Stay here to submit a request. Open the roadmap when you want to understand where this work may go later.",
-            Href = "/roadmap/karma-forge",
-            Label = "Open roadmap",
-            Details = new[] { "Larger plan", "Related work", "No intake required" }
-        },
-        new
-        {
-            Badge = "Public signal",
-            Title = "Return to participate for broader feedback",
-            Summary = "Use Participate for general product feedback. Use this page for a specific table or rules pain point.",
-            Href = "/participate",
-            Label = "Back to participate",
-            Details = new[] { "General feedback", "Broader topics", "Separate from support" }
-        },
-        new
-        {
-            Badge = "Continuity",
-            Title = historyTitle,
-            Summary = historySummary,
-            Href = historyHref,
-            Label = historyLabel,
-            Details = Model.Form.Authenticated
-                ? new[] { "Recent requests", "Queue status", "Same page" }
-                : new[] { "Public first", "Account adds history", "No login required" }
-        },
-        new
-        {
-            Badge = "Support",
-            Title = "Use Help for setup, account, or bug problems",
-            Summary = "If the problem is install repair, account recovery, or a normal bug report, Help is the right place.",
-            Href = "/contact",
-            Label = "Open Help",
-            Details = new[] { "Install help", "Account help", "Bug reports" }
-        }
-    };
-
+    var interviewStage = Model.ExternalStages.FirstOrDefault(stage => stage.StageKey == "adaptive_interview");
     string SanitizePublicText(string? value)
         => UndetectableHumanizerCopyAdapter.HumanizeKarmaForgeIntake(value);
 }
 
-<section class="trust-page-hero">
-    <div class="trust-page-hero__copy">
-        <p class="eyebrow">@SanitizePublicText(Model.Eyebrow)</p>
-        <h1 class="page-title">@SanitizePublicText(Model.Heading)</h1>
-        <p class="page-copy">Send one concrete table problem to Chummer.</p>
-        <div class="trust-claim__details">
-            <span>@SanitizePublicText(Model.CanonicalLane)</span>
-            <span>@SanitizePublicText(Model.EntryLane)</span>
-            <span>@Model.Dashboard.TotalPackets request(s) received so far</span>
-        </div>
-    </div>
-    <div class="stacked-actions">
-        <a class="button-like button-like--primary" href="#karma-forge-intake">Start request</a>
-        <a class="button-like button-like--secondary" href="/roadmap/karma-forge">Open roadmap</a>
-        <a class="button-like button-like--ghost" href="/participate">Back to participate</a>
-    </div>
-</section>
-
-<section class="editorial-block" id="karma-forge-route-map">
-    <div class="editorial-block__lead">
-        <p class="eyebrow">Where to go next</p>
-        <h2 class="editorial-title">Pick the page that matches the job.</h2>
-        <p class="editorial-copy">Submit a table problem here through the guided request path. Use Help for setup or account issues.</p>
-    </div>
-    <div class="route-choice-grid">
-        @foreach (var choice in routeChoices)
+<section class="hub-desk hub-research" aria-labelledby="research-title">
+    <header class="hub-desk__heading">
+        <h1 id="research-title">Share feedback</h1>
+        <a class="inline-link" href="/participate">Ideas &amp; voting</a>
+    </header>
+    <section id="research-interviews" tabindex="-1">
+        <h2>Research interviews</h2>
+        @if (Uri.TryCreate(interviewStage?.ActionHref, UriKind.Absolute, out var interview)
+            && interview.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(interview.UserInfo))
         {
-            <article class="route-choice-card">
-                <span class="tag">@SanitizePublicText(choice.Badge)</span>
-                <h3>@SanitizePublicText(choice.Title)</h3>
-                <p>@SanitizePublicText(choice.Summary)</p>
-                <div class="route-choice-card__details">
-                    @foreach (var item in choice.Details)
-                    {
-                        <span>@SanitizePublicText(item)</span>
-                    }
-                </div>
-                <a class="editorial-strip__action" href="@choice.Href">@SanitizePublicText(choice.Label)</a>
-            </article>
+            <p>Tell us how you use Chummer at your table.</p>
+            <a class="button-like button-like--primary" href="@interviewStage.ActionHref" rel="noreferrer">Start interview on ICanpreneur</a>
         }
-    </div>
-</section>
-
-<section class="trust-rail-section">
-    <div class="editorial-block__lead">
-        <p class="eyebrow">Requests</p>
-        <h2 class="editorial-title">Recent requests at a glance.</h2>
-        <p class="editorial-copy">These numbers show what people are sending in.</p>
-    </div>
-    <div class="trust-rail-list">
-        <article class="trust-rail">
-            <span class="tag">Waiting</span>
-            <p>@Model.Dashboard.GovernorQueueCount request(s) are currently in line.</p>
-        </article>
-        <article class="trust-rail">
-            <span class="tag">Follow-up</span>
-            <p>@Model.Dashboard.FollowUpCandidateCount request(s) are likely to need follow-up.</p>
-        </article>
-        <article class="trust-rail">
-            <span class="tag">Shareable</span>
-            <p>@Model.Dashboard.ShareablePacketCount request(s) may be useful beyond one table.</p>
-        </article>
-        <article class="trust-rail">
-            <span class="tag">Core gap</span>
-            <p>@Model.Dashboard.CoreRulesetGapCount request(s) look like core ruleset work.</p>
-        </article>
-        <article class="trust-rail">
-            <span class="tag">@SanitizePublicText(Model.DiscoveryCapability.PublicLabel)</span>
-            <p>@SanitizePublicText(Model.DiscoveryCapability.CapabilitySlot.Replace("_", " ", StringComparison.OrdinalIgnoreCase)) · @SanitizePublicText(Model.DiscoveryCapability.Status)</p>
-        </article>
-    </div>
-</section>
-
-<section class="editorial-block" id="external-stages">
-    <div class="editorial-block__lead">
-        <p class="eyebrow">Workflow</p>
-        <h2 class="editorial-title">What happens after you send it.</h2>
-        <p class="editorial-copy">Chummer keeps the request tied to this page.</p>
-    </div>
-    <div class="route-choice-grid">
-        @foreach (var stage in Model.ExternalStages)
+        else
         {
-            if (stage.StageKey == "adaptive_interview")
-            {
-                <article class="route-choice-card" id="research-interviews" tabindex="-1">
-                    <h3>Research interviews</h3>
-                    <p>Tell us what slowed down your last session and how you worked around it.</p>
-                    @if (Uri.TryCreate(stage.ActionHref, UriKind.Absolute, out var interview)
-                        && interview.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(interview.UserInfo))
-                    {
-                        <a class="editorial-strip__action" href="@stage.ActionHref" rel="noreferrer">Start interview on ICanpreneur</a>
-                    }
-                    else
-                    {
-                        <p>No interview is open right now. To volunteer, describe your experience below and check “Chummer may follow up” under Consent and boundaries.</p>
-                        <a class="editorial-strip__action" href="#karma-forge-intake">Share your experience</a>
-                    }
-                </article>
-                continue;
-            }
-            <article class="route-choice-card">
-                <span class="tag">@SanitizePublicText(stage.PublicLabel)</span>
-                <h3>@SanitizePublicText(stage.Status.Replace("_", " ", StringComparison.OrdinalIgnoreCase))</h3>
-                <p>@SanitizePublicText(stage.Summary)</p>
-                <div class="route-choice-card__details">
-                    <span>Status</span>
-                    <span>@stage.Boundary.Replace("_", " ", StringComparison.OrdinalIgnoreCase)</span>
-                </div>
-                @if (!string.IsNullOrWhiteSpace(stage.ActionHref) && !string.IsNullOrWhiteSpace(stage.ActionLabel))
-                {
-                    <a class="editorial-strip__action" href="@stage.ActionHref">@SanitizePublicText(stage.ActionLabel)</a>
-                }
-            </article>
+            <p>No interview is open right now. To volunteer, share a problem below and select “Chummer may follow up”.</p>
+            <a class="inline-link" href="#karma-forge-intake">Share your experience</a>
         }
-    </div>
-</section>
-
-<section class="compact-rail">
-    @foreach (var step in Model.DiscoverySteps)
-    {
-        <article class="compact-rail__item">
-            <div class="compact-rail__copy">
-                <h3>@step</h3>
-                <p>The next step stays clear.</p>
-            </div>
-        </article>
-    }
-</section>
-
-<section class="trust-page-layout">
-    <div class="trust-page-sections">
-        <article class="trust-page-section trust-page-section--form" id="karma-forge-intake">
-            <p class="eyebrow">Request</p>
-            <h2>Describe the problem.</h2>
-            <p>Tell Chummer what is breaking trust or pace at the table.</p>
-
+    </section>
+        <article class="hub-research__form" id="karma-forge-intake">
+            <h2>What slowed you down?</h2>
             @if (!string.IsNullOrWhiteSpace(Model.Form.SubmissionNotice))
             {
                 <p class="status-copy @(hasErrors ? "status-copy--error" : "status-copy--success")">@Model.Form.SubmissionNotice</p>
@@ -238,6 +51,19 @@
             <form class="settings-form" method="post" action="@Model.Form.ActionHref">
                 @Html.AntiForgeryToken()
                 <div class="field">
+                    <label for="feedbackPrompt">Title (optional)</label>
+                    <input id="feedbackPrompt" name="FeedbackPrompt" maxlength="280" value="@Model.Form.DefaultFeedbackPrompt" placeholder="For example, tracking shared gear" />
+                </div>
+                <div class="field">
+                    <label for="userWordsSummary">What happened?</label>
+                    <textarea id="userWordsSummary" name="UserWordsSummary" rows="4" placeholder="Describe a moment from your last session." required>@Model.Form.DefaultUserWordsSummary</textarea>
+                </div>
+                <div class="field">
+                    <label for="currentWorkaround">What did you do instead?</label>
+                    <textarea id="currentWorkaround" name="CurrentWorkaround" rows="4" placeholder="How are you handling this today?" required>@Model.Form.DefaultCurrentWorkaround</textarea>
+                </div>
+                <div class="hub-research__fields">
+                <div class="field">
                     <label for="trackKey">Request type</label>
                     <select id="trackKey" name="TrackKey" required>
                         @foreach (var option in Model.Form.TrackOptions)
@@ -245,7 +71,6 @@
                             <option value="@option.Value" selected="@(string.Equals(Model.Form.DefaultTrackKey, option.Value, StringComparison.OrdinalIgnoreCase) ? "selected" : null)">@SanitizePublicText(option.Label)</option>
                         }
                     </select>
-                    <p class="muted-copy">@SanitizePublicText(Model.SelectedTrack.Family) prompts are shown below.</p>
                 </div>
                 <div class="field">
                     <label for="respondentRole">Respondent role</label>
@@ -292,17 +117,6 @@
                         }
                     </select>
                 </div>
-                <div class="field">
-                    <label for="feedbackPrompt">Short frame</label>
-                    <input id="feedbackPrompt" name="FeedbackPrompt" maxlength="280" value="@Model.Form.DefaultFeedbackPrompt" placeholder="Our table needs campaign-scoped gear unlocks without hidden legality changes." />
-                </div>
-                <div class="field">
-                    <label for="userWordsSummary">In your words</label>
-                    <textarea id="userWordsSummary" name="UserWordsSummary" rows="4" placeholder="What did the table actually ask for?" required>@Model.Form.DefaultUserWordsSummary</textarea>
-                </div>
-                <div class="field">
-                    <label for="currentWorkaround">Current workaround</label>
-                    <textarea id="currentWorkaround" name="CurrentWorkaround" rows="4" placeholder="How are you handling this today?" required>@Model.Form.DefaultCurrentWorkaround</textarea>
                 </div>
                 <details class="details-drawer">
                     <summary>Optional extra detail</summary>
@@ -326,13 +140,13 @@
                         <input id="replyEmail" name="ReplyEmail" type="email" value="@Model.Form.DefaultReplyEmail" placeholder="runner@example.com" />
                     </div>
                 }
-                <details class="details-drawer">
-                    <summary>Consent and boundaries</summary>
-                    <p class="muted-copy">Do not paste raw copyrighted sourcebook text. Use your own wording, examples from your table, and lawful source references only when needed.</p>
+                <fieldset class="hub-research__consent">
+                    <legend>Permissions</legend>
+                    <p class="muted-copy">Use your own words. Leave out private player details and copied book text.</p>
                     <div class="field">
                         <label>
                             <input name="FollowUpAllowed" type="checkbox" value="true" checked="@Model.Form.DefaultFollowUpAllowed" />
-                            Chummer may follow up through the reply route I provided if this request looks useful.
+                            Chummer may follow up with me about this request or an interview.
                         </label>
                     </div>
                     <div class="field">
@@ -347,56 +161,37 @@
                             I understand this may inform Chummer design, but it does not promise a feature by itself.
                         </label>
                     </div>
-                </details>
-                <div class="stacked-actions">
+                </fieldset>
+                <div class="minimal-actions">
                     <button class="button-like button-like--primary" type="submit">Send request</button>
-                    <a class="button-like button-like--ghost" href="/contact">This is a contact issue</a>
+                    <a class="button-like button-like--ghost" href="/contact">Contact us privately</a>
                 </div>
             </form>
         </article>
 
-        <article class="trust-page-section" id="track-questions">
-            <p class="eyebrow">Helpful questions</p>
-            <h2>@SanitizePublicText(Model.SelectedTrack.Title)</h2>
-            <p>These prompts sharpen the need without becoming decisions by themselves.</p>
-            <ul class="trust-page-section__list">
+        <details class="details-drawer" id="track-questions">
+            <summary>Examples for @SanitizePublicText(Model.SelectedTrack.Title)</summary>
+            <ul>
                 @foreach (var question in Model.SelectedTrack.Questions)
                 {
                     <li>@SanitizePublicText(question)</li>
                 }
             </ul>
-        </article>
-
-        <article class="trust-page-section" id="candidate-decisions">
-            <p class="eyebrow">Possible outcomes</p>
-            <h2>Each request should land on a clear next step.</h2>
-            <p>Requests stay understandable before anything changes.</p>
-            <p class="muted-copy">The request stays clear before anything changes.</p>
-            <div class="settings-summary-list">
-                @foreach (var decision in Model.CandidateDecisions)
+        </details>
+        <details class="details-drawer" id="external-stages">
+            <summary>What happens next?</summary>
+            <p>We review your request and decide whether to change Chummer. You can also <a class="inline-link" href="/roadmap">see the roadmap</a>.</p>
+            @foreach (var stage in Model.ExternalStages.Where(item => item.StageKey != "adaptive_interview"))
+            {
+                if (Uri.TryCreate(stage.ActionHref, UriKind.Absolute, out var next)
+                    && next.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(next.UserInfo))
                 {
-                    <div class="settings-summary-row">
-                        <span>@SanitizePublicText(decision.Key)</span>
-                        <strong>@SanitizePublicText(decision.Meaning)</strong>
-                    </div>
+                    <a class="inline-link" href="@stage.ActionHref" rel="noreferrer">@SanitizePublicText(stage.ActionLabel)</a>
                 }
-            </div>
-            <section class="compact-rail">
-                @foreach (var output in Model.CanonicalOutputs)
-                {
-                    <article class="compact-rail__item">
-                        <div class="compact-rail__copy">
-                            <h3>@SanitizePublicText(output)</h3>
-                            <p>Chummer uses saved outcomes here. Raw notes and vendor summaries stay out of the public result.</p>
-                        </div>
-                    </article>
-                }
-            </section>
-        </article>
-
-        <article class="trust-page-section" id="recent-packets">
-            <p class="eyebrow">Saved requests</p>
-            <h2>Your recent requests</h2>
+            }
+        </details>
+        <details class="details-drawer" id="recent-packets">
+            <summary>Your recent requests (@Model.RecentSubmissions.Count)</summary>
             <p>@(Model.Form.Authenticated ? "Your requests stay visible here with current status." : "Sign in if you want saved requests beyond this page.")</p>
             @if (Model.RecentSubmissions.Count == 0)
             {
@@ -414,6 +209,5 @@
                     }
                 </div>
             }
-        </article>
-    </div>
+        </details>
 </section>

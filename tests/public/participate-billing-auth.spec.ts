@@ -148,9 +148,11 @@ test('billing and participate stay first-party for guests and signed-in users', 
   expect(signedInSupporterDirectLocation).toContain('membership_plan=supporter');
   await signedInRequest.dispose();
 
-  await page.goto(baseUrl + '/account/access', { waitUntil: 'domcontentloaded' });
-  const accountNav = page.locator('nav.site-context-nav__links[aria-label="Account"]');
-  const menu = page.locator('details.site-account-menu:visible').first();
+  await page.goto(baseUrl + '/account', { waitUntil: 'domcontentloaded' });
+  const accountNav = page.locator('nav[aria-label="Help shape Chummer"]');
+  const menu = page.locator('details.site-account-menu').filter({ has: page.locator('summary', { hasText: /^\s*Account\s*$/ }) }).first();
+  await expect(page.getByRole('link', { name: 'Open roster', exact: true })).toBeVisible();
+  await expect(page.locator('main a[href="/account/billing"]')).toHaveCount(1);
   await menu.locator('summary').click();
   for (const group of [menu, accountNav]) {
     await expect(group.getByRole('link', { name: 'Ideas & voting', exact: true })).toHaveAttribute('href', '/participate');
@@ -160,7 +162,9 @@ test('billing and participate stay first-party for guests and signed-in users', 
   const interviews = page.locator('#research-interviews');
   await expect(interviews.getByRole('heading', { name: 'Research interviews' })).toBeVisible();
   await expect(interviews.getByRole('link')).toHaveAttribute('href', /^(#karma-forge-intake$|https:\/\/)/);
+  await expect(page.locator('input[name="FollowUpAllowed"]')).toBeVisible();
   await expect(page.locator('input[name="FollowUpAllowed"]')).not.toBeChecked();
+  await expect(page.locator('input[name="ConsentAccepted"]')).toBeVisible();
   await menu.locator('summary').click();
   await menu.getByRole('link', { name: 'Ideas & voting' }).click();
   await expect(page.getByRole('heading', { name: 'Participate' })).toBeVisible();

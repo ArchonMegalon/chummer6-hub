@@ -15,80 +15,21 @@
     var supportCaseSummaries = (Model.SupportCaseSummaries ?? Array.Empty<SupportCasePresentationViewModel>())
         .OrderByDescending(item => item.Case.UpdatedAtUtc)
         .ToArray();
-    var openSupportCases = Model.SupportCases.Count(item => !string.Equals(item.Status, "user_notified", StringComparison.OrdinalIgnoreCase));
-    var leadSupportCase = supportCaseSummaries.FirstOrDefault();
     var composeRequested = !string.IsNullOrWhiteSpace(supportCaseDefaultKind)
         || !string.IsNullOrWhiteSpace(supportCaseDefaultTitle)
         || !string.IsNullOrWhiteSpace(supportCaseDefaultSummary)
         || !string.IsNullOrWhiteSpace(supportCaseDefaultDetail)
         || !string.IsNullOrWhiteSpace(selectedSupportInstallationId);
 }
-<section class="minimal-page-hero">
-    <div>
-        <p class="eyebrow">Support</p>
+<section class="hub-desk">
+    <header class="hub-desk__heading">
         <h1>Support</h1>
-        <p>Discord for normal questions. Private help for installs, crashes, and account issues.</p>
-        <ul class="minimal-hero__points">
-            <li>@openSupportCases open case@(openSupportCases == 1 ? string.Empty : "s")</li>
-            <li>@linkedInstallations.Count linked install@(linkedInstallations.Count == 1 ? string.Empty : "s")</li>
-            <li>Private cases stay attached to this account.</li>
-        </ul>
-    </div>
-</section>
-
-<section class="minimal-section">
-    <div class="minimal-lane-grid minimal-platform-list">
-        <article class="minimal-lane-card">
-            <span class="tag">Discord</span>
-            <h2>Discord first</h2>
-            <p>Use Discord for normal questions and quick feedback.</p>
-            <div class="minimal-actions">
-                <a class="button-like button-like--primary" href="https://discord.gg/chummer" rel="noopener" target="_blank">Open Discord</a>
-            </div>
-        </article>
-        <article class="minimal-lane-card">
-            <span class="tag">Private</span>
-            <h2>Private issue</h2>
-            <p>Use the private form for crashes, logs, install trouble, screenshots, or anything account-specific.</p>
-            <div class="minimal-actions">
-                <a class="button-like button-like--primary" href="#support-intake">Open private form</a>
-                <a class="button-like button-like--ghost" href="/account/access">Installs</a>
-            </div>
-        </article>
-        <article class="minimal-lane-card">
-            <span class="tag">Case</span>
-            <h2>@(leadSupportCase is null ? "No case yet" : leadSupportCase.Case.Title)</h2>
-            <p>@(leadSupportCase is null ? "When a private case exists, the next step stays here." : leadSupportCase.NextSafeAction)</p>
-            <div class="minimal-actions">
-                @if (leadSupportCase is null)
-                {
-                    <a class="button-like button-like--ghost" href="#support-cases">Recent cases</a>
-                }
-                else
-                {
-                    <a class="button-like button-like--primary" href="@leadSupportCase.DetailHref">Open case</a>
-                    <a class="button-like button-like--ghost" href="@leadSupportCase.PrimaryActionHref">@leadSupportCase.PrimaryActionLabel</a>
-                }
-            </div>
-        </article>
-    </div>
-</section>
-
-<section class="minimal-section minimal-section--tight" id="support-cases">
-    <div class="minimal-section__lead">
-        <h2>Recent cases</h2>
-        <p>@(supportCaseSummaries.Length == 0 ? "No private case yet." : "Open a case to continue.")</p>
-    </div>
-    @if (supportCaseSummaries.Length == 0)
+        <a class="inline-link" href="/account">Back to account</a>
+    </header>
+    <p>For general questions, <a class="inline-link" href="https://discord.gg/chummer" rel="noopener" target="_blank">ask on Discord</a>. For account issues, crashes or logs, send a private report below.</p>
+    @if (supportCaseSummaries.Length > 0)
     {
-        <article class="minimal-lane-card">
-            <span class="tag">Queue</span>
-            <h3>No recent case</h3>
-            <p>Start here when Discord is not enough or the issue needs files or private follow-up.</p>
-        </article>
-    }
-    else
-    {
+        <h2 id="support-cases">Recent cases</h2>
         <div class="minimal-lane-grid minimal-platform-list">
             @foreach (var supportCase in supportCaseSummaries.Take(4))
             {
@@ -114,128 +55,61 @@
             }
         </div>
     }
-</section>
-
-<section class="minimal-section minimal-section--tight" id="support-intake">
-    <div class="minimal-section__lead">
-        <h2>Private form</h2>
-        <p>Keep it short. Add files only when they help.</p>
-    </div>
-    @if (composeRequested)
-    {
-        <details class="details-drawer" open>
-            <summary>Open private form</summary>
-            <form id="supportCaseForm" class="settings-form">
-                <div class="field">
-                    <label for="supportCaseKind">Case type</label>
-                    <select id="supportCaseKind">
-                        <option value="bug_report" selected="@(string.Equals(supportCaseDefaultKind, "bug_report", StringComparison.OrdinalIgnoreCase) ? "selected" : null)">Bug report</option>
-                        <option value="feedback" selected="@(string.Equals(supportCaseDefaultKind, "feedback", StringComparison.OrdinalIgnoreCase) ? "selected" : null)">Feedback</option>
-                        <option value="install_help" selected="@(string.Equals(supportCaseDefaultKind, "install_help", StringComparison.OrdinalIgnoreCase) ? "selected" : null)">Install or update help</option>
-                    </select>
-                </div>
-                <div class="field">
-                    <label for="supportCaseInstallation">Related install</label>
-                    <select id="supportCaseInstallation">
-                        <option value="">No specific install</option>
-                        @foreach (var installation in linkedInstallations)
-                        {
-                            <option
-                                value="@installation.InstallationId"
-                                data-version="@installation.Version"
-                                data-channel="@installation.Channel"
-                                data-head="@installation.HeadId"
-                                data-platform="@installation.Platform"
-                                data-arch="@installation.Arch"
-                                selected="@(string.Equals(selectedSupportInstallationId, installation.InstallationId, StringComparison.OrdinalIgnoreCase) ? "selected" : null)">@((installation.HostLabel ?? installation.InstallationId) + $" · {installation.Version} · {installation.Channel}")</option>
-                        }
-                    </select>
-                </div>
-                <div class="field">
-                    <label for="supportCaseTitle">Short title</label>
-                    <input id="supportCaseTitle" maxlength="160" placeholder="Update prompt was unclear on Linux" value="@supportCaseDefaultTitle" />
-                </div>
-                <div class="field">
-                    <label for="supportCaseSummary">One-line summary</label>
-                    <input id="supportCaseSummary" maxlength="280" placeholder="The updater offered a restart but did not explain what was staged." value="@supportCaseDefaultSummary" />
-                </div>
-                <div class="field">
-                    <label for="supportCaseDetail">What happened</label>
-                    <textarea id="supportCaseDetail" rows="6" placeholder="What did you expect, what actually happened, and what would help close it faster?">@supportCaseDefaultDetail</textarea>
-                </div>
-                <div class="field">
-                    <label for="supportCaseAttachments">Attachments</label>
-                    <input id="supportCaseAttachments" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.txt,.log,.json,.zip,.md" />
-                    <p class="muted-copy">Screenshots, logs, or a small archive are enough.</p>
-                </div>
-                <div id="supportCaseContextPreview" class="settings-summary-list" hidden></div>
-                <button class="button-like button-like--primary" type="submit">Submit private case</button>
-                <p id="supportCaseStatusNotice" class="muted-copy" hidden></p>
-            </form>
-        </details>
-    }
-    else
-    {
-        <details class="details-drawer">
-            <summary>Open private form</summary>
-            <form id="supportCaseForm" class="settings-form">
-                <div class="field">
-                    <label for="supportCaseKind">Case type</label>
-                    <select id="supportCaseKind">
-                        <option value="bug_report" selected="@(string.Equals(supportCaseDefaultKind, "bug_report", StringComparison.OrdinalIgnoreCase) ? "selected" : null)">Bug report</option>
-                        <option value="feedback" selected="@(string.Equals(supportCaseDefaultKind, "feedback", StringComparison.OrdinalIgnoreCase) ? "selected" : null)">Feedback</option>
-                        <option value="install_help" selected="@(string.Equals(supportCaseDefaultKind, "install_help", StringComparison.OrdinalIgnoreCase) ? "selected" : null)">Install or update help</option>
-                    </select>
-                </div>
-                <div class="field">
-                    <label for="supportCaseInstallation">Related install</label>
-                    <select id="supportCaseInstallation">
-                        <option value="">No specific install</option>
-                        @foreach (var installation in linkedInstallations)
-                        {
-                            <option
-                                value="@installation.InstallationId"
-                                data-version="@installation.Version"
-                                data-channel="@installation.Channel"
-                                data-head="@installation.HeadId"
-                                data-platform="@installation.Platform"
-                                data-arch="@installation.Arch"
-                                selected="@(string.Equals(selectedSupportInstallationId, installation.InstallationId, StringComparison.OrdinalIgnoreCase) ? "selected" : null)">@((installation.HostLabel ?? installation.InstallationId) + $" · {installation.Version} · {installation.Channel}")</option>
-                        }
-                    </select>
-                </div>
-                <div class="field">
-                    <label for="supportCaseTitle">Short title</label>
-                    <input id="supportCaseTitle" maxlength="160" placeholder="Update prompt was unclear on Linux" value="@supportCaseDefaultTitle" />
-                </div>
-                <div class="field">
-                    <label for="supportCaseSummary">One-line summary</label>
-                    <input id="supportCaseSummary" maxlength="280" placeholder="The updater offered a restart but did not explain what was staged." value="@supportCaseDefaultSummary" />
-                </div>
-                <div class="field">
-                    <label for="supportCaseDetail">What happened</label>
-                    <textarea id="supportCaseDetail" rows="6" placeholder="What did you expect, what actually happened, and what would help close it faster?">@supportCaseDefaultDetail</textarea>
-                </div>
-                <div class="field">
-                    <label for="supportCaseAttachments">Attachments</label>
-                    <input id="supportCaseAttachments" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.txt,.log,.json,.zip,.md" />
-                    <p class="muted-copy">Screenshots, logs, or a small archive are enough.</p>
-                </div>
-                <div id="supportCaseContextPreview" class="settings-summary-list" hidden></div>
-                <button class="button-like button-like--primary" type="submit">Submit private case</button>
-                <p id="supportCaseStatusNotice" class="muted-copy" hidden></p>
-            </form>
-        </details>
-    }
-</section>
-
-<section class="minimal-section minimal-section--tight">
+    <details class="details-drawer" id="support-intake" open="@(composeRequested || supportCaseSummaries.Length == 0)">
+        <summary>New private case</summary>
+        <form id="supportCaseForm" class="settings-form">
+            <div class="field">
+                <label for="supportCaseKind">Case type</label>
+                <select id="supportCaseKind">
+                    <option value="bug_report" selected="@(string.Equals(supportCaseDefaultKind, "bug_report", StringComparison.OrdinalIgnoreCase) ? "selected" : null)">Bug report</option>
+                    <option value="feedback" selected="@(string.Equals(supportCaseDefaultKind, "feedback", StringComparison.OrdinalIgnoreCase) ? "selected" : null)">Feedback</option>
+                    <option value="install_help" selected="@(string.Equals(supportCaseDefaultKind, "install_help", StringComparison.OrdinalIgnoreCase) ? "selected" : null)">Install or update help</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="supportCaseInstallation">Related install</label>
+                <select id="supportCaseInstallation">
+                    <option value="">No specific install</option>
+                    @foreach (var installation in linkedInstallations)
+                    {
+                        <option
+                            value="@installation.InstallationId"
+                            data-version="@installation.Version"
+                            data-channel="@installation.Channel"
+                            data-head="@installation.HeadId"
+                            data-platform="@installation.Platform"
+                            data-arch="@installation.Arch"
+                            selected="@(string.Equals(selectedSupportInstallationId, installation.InstallationId, StringComparison.OrdinalIgnoreCase) ? "selected" : null)">@((installation.HostLabel ?? installation.InstallationId) + $" · {installation.Version} · {installation.Channel}")</option>
+                    }
+                </select>
+            </div>
+            <div class="field">
+                <label for="supportCaseTitle">Short title</label>
+                <input id="supportCaseTitle" maxlength="160" placeholder="Update prompt was unclear on Linux" value="@supportCaseDefaultTitle" />
+            </div>
+            <div class="field">
+                <label for="supportCaseSummary">One-line summary</label>
+                <input id="supportCaseSummary" maxlength="280" placeholder="The updater offered a restart but did not explain what was staged." value="@supportCaseDefaultSummary" />
+            </div>
+            <div class="field">
+                <label for="supportCaseDetail">What happened</label>
+                <textarea id="supportCaseDetail" rows="6" placeholder="What did you expect, what actually happened, and what would help close it faster?">@supportCaseDefaultDetail</textarea>
+            </div>
+            <div class="field">
+                <label for="supportCaseAttachments">Attachments</label>
+                <input id="supportCaseAttachments" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.txt,.log,.json,.zip,.md" />
+                <p class="muted-copy">Screenshots, logs, or a small archive are enough.</p>
+            </div>
+            <div id="supportCaseContextPreview" class="settings-summary-list" hidden></div>
+            <button class="button-like button-like--primary" type="submit">Submit private case</button>
+            <p id="supportCaseStatusNotice" class="muted-copy" hidden></p>
+        </form>
+    </details>
     <details class="details-drawer">
         <summary>Quick help</summary>
         <div class="minimal-lane-grid minimal-platform-list">
             <article class="minimal-lane-card">
-                <span class="tag">Routing</span>
-                <h3>Find the next step</h3>
+                    <h3>Find the next step</h3>
                 <p>Use this when you are not sure whether the issue belongs in installs, a private case, or somewhere else.</p>
                 <form id="supportAssistantForm" class="settings-form">
                     <div class="field">

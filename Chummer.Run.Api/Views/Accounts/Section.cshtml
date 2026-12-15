@@ -83,7 +83,6 @@ else
 {
     <section class="minimal-page-hero">
         <div>
-            <p class="eyebrow">@Model.Eyebrow</p>
             <h1>@Model.Heading</h1>
             <p>@Model.Summary</p>
             @if (Model.Highlights.Count > 0)
@@ -101,23 +100,22 @@ else
         </div>
     </section>
 
-    <section class="minimal-section">
-        <div class="minimal-lane-grid minimal-platform-list">
-            @foreach (var card in Model.Cards)
-            {
-                <article class="minimal-lane-card">
-                    <span class="tag">@card.Eyebrow</span>
+    <section class="hub-desk__rows">
+        @foreach (var card in Model.Cards)
+        {
+            <article class="hub-desk__row">
+                <div>
                     <h2>@card.Title</h2>
                     <p>@card.Summary</p>
-                    <div class="minimal-actions">
-                        <a class="button-like button-like--primary" href="@card.PrimaryHref">@card.PrimaryLabel</a>
-                        @if (!string.IsNullOrWhiteSpace(card.SecondaryHref) && !string.IsNullOrWhiteSpace(card.SecondaryLabel))
-                        {
-                            <a class="button-like button-like--ghost" href="@card.SecondaryHref">@card.SecondaryLabel</a>
-                        }
-                    </div>
-                </article>
-            }
-        </div>
+                </div>
+                <div class="minimal-actions">
+                    <a class="button-like button-like--ghost" href="@card.PrimaryHref">@card.PrimaryLabel</a>
+                    @if (!string.IsNullOrWhiteSpace(card.SecondaryHref) && !string.IsNullOrWhiteSpace(card.SecondaryLabel))
+                    {
+                        <a class="inline-link" href="@card.SecondaryHref">@card.SecondaryLabel</a>
+                    }
+                </div>
+            </article>
+        }
     </section>
 }

@@ -11820,3 +11820,73 @@ body {
     margin-left: -4px;
   }
 }
+
+/* Keep the account, support and interview routes in the same reading column. */
+.hub-desk, .hub-desk__rows {
+  width: min(100%, 54rem);
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+.hub-desk { padding-block: clamp(1rem, 3vw, 2.5rem); }
+.hub-desk__heading, .hub-desk__row, .hub-desk__links {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem 1.25rem;
+  padding-block: 1.15rem;
+}
+.hub-desk__row, .hub-desk__links, .hub-research__form {
+  border-top: 1px solid var(--minimal-line);
+}
+.hub-desk__row > div:first-child { flex: 1 1 17rem; min-width: 0; }
+.hub-desk__row .minimal-actions { margin: 0; align-items: center; }
+.hub-desk__heading h1 { font-size: clamp(1.7rem, 4vw, 2.4rem); margin: 0; }
+.hub-desk__row h2, .hub-research h2 { font-size: 1.15rem; margin: 0; }
+.hub-desk__row p, .hub-desk p, .hub-desk__heading span {
+  color: var(--minimal-muted);
+  font-size: .94rem;
+  line-height: 1.5;
+  margin: .25rem 0 0;
+}
+.hub-desk__links { justify-content: flex-start; }
+.hub-desk__links strong { margin-right: auto; }
+.hub-desk .inline-link { text-underline-offset: .22em; }
+.hub-desk .details-drawer, .hub-research__form { margin-top: 1.35rem; }
+.hub-research { max-width: 46rem; }
+.hub-research__form, .hub-research .settings-form, .hub-desk .details-drawer .settings-form { padding-top: 1rem; }
+.hub-research__fields {
+  display: grid;
+  gap: .85rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+.hub-research__fields .field { min-width: 0; }
+.hub-research__fields select { max-width: 100%; }
+.hub-research__consent { border: 0; min-width: 0; padding: 0; margin: .5rem 0; }
+.hub-research__consent legend { font-weight: 650; }
+.hub-research__consent .field label { display: flex; align-items: baseline; gap: .55rem; margin-top: .65rem; }
+.hub-research__consent input[type="checkbox"] { width: 1.1rem; height: 1.1rem; flex: none; }
+.hub-research #research-interviews, .hub-research__form { scroll-margin-top: 6rem; }
+.hub-research #research-interviews .inline-link { display: inline-block; margin-top: .6rem; }
+.site-account-menu:not(.site-open-chummer-menu) .site-account-menu__panel {
+  width: min(15rem, 88vw);
+  max-height: min(76dvh, 32rem);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  left: auto;
+  right: 0;
+}
+#home-onboarding [hidden] { display: none; }
+.route-landing .minimal-hero__visual--preview { max-width: none; }
+.route-landing .minimal-hero__preview-image { width: 100%; height: auto; object-fit: contain; }
+.route-landing .minimal-hero__copy { gap: .5rem; }
+.route-landing .minimal-hero h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); }
+.route-landing .minimal-hero__lead { font-size: 1rem; }
+@media (min-width: 760px) {
+  .route-landing .minimal-hero { grid-template-columns: 1.2fr 1fr; gap: 2rem; }
+}
+@media (max-width: 759px) {
+  .route-landing .minimal-hero { grid-template-columns: minmax(0, 1fr); }
+  .hub-desk__links strong { width: 100%; }
+  .hub-desk__row > div:first-child { flex-basis: 100%; }
+}

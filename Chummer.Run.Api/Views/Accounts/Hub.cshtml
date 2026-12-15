@@ -1,38 +1,38 @@
+@using Chummer.Run.Api.Services
 @model AccountHubPageViewModel
 @{
     ViewData["Title"] = "Account";
     ViewData["Chrome"] = Model.Chrome;
     ViewData["SurfaceClass"] = "surface-account surface-minimal";
 }
-<section class="minimal-page-hero">
-    <div>
-        <p class="eyebrow">Account</p>
-        <h1>@Model.Heading</h1>
-        <p>@Model.Summary</p>
-        <ul class="minimal-hero__points">
-            <li>@Model.User.DisplayName</li>
-            <li>@Model.MembershipLabel · @Model.MembershipSummary</li>
-            <li>@Model.BookQuotaSummary</li>
-        </ul>
-    </div>
-</section>
-
-<section class="minimal-section">
-    <div class="minimal-lane-grid minimal-platform-list">
+<section class="hub-desk" aria-labelledby="account-title">
+    <header class="hub-desk__heading">
+        <h1 id="account-title">@Model.Heading</h1>
+        <span>@Model.User.DisplayName · @Model.MembershipLabel</span>
+    </header>
+    <div class="hub-desk__rows">
         @foreach (var card in Model.Cards)
         {
-            <article class="minimal-lane-card">
-                <span class="tag">@card.Eyebrow</span>
-                <h2>@card.Title</h2>
-                <p>@card.Summary</p>
+            <article class="hub-desk__row">
+                <div>
+                    <h2>@card.Title</h2>
+                    <p>@(card.PrimaryHref == "/account/billing" ? Model.BookQuotaSummary : card.Summary)</p>
+                </div>
                 <div class="minimal-actions">
-                    <a class="button-like button-like--primary" href="@card.PrimaryHref">@card.PrimaryLabel</a>
-                    @if (!string.IsNullOrWhiteSpace(card.SecondaryHref) && !string.IsNullOrWhiteSpace(card.SecondaryLabel))
+                    <a class="button-like @(card.PrimaryHref == "/account/roster" ? "button-like--primary" : "button-like--ghost")" href="@card.PrimaryHref">@card.PrimaryLabel</a>
+                    @if (!string.IsNullOrWhiteSpace(card.SecondaryHref) && card.SecondaryHref != card.PrimaryHref && !string.IsNullOrWhiteSpace(card.SecondaryLabel))
                     {
-                        <a class="button-like button-like--ghost" href="@card.SecondaryHref">@card.SecondaryLabel</a>
+                        <a class="inline-link" href="@card.SecondaryHref">@card.SecondaryLabel</a>
                     }
                 </div>
             </article>
         }
     </div>
+    <nav class="hub-desk__links" aria-label="Help shape Chummer">
+        <strong>Help shape Chummer</strong>
+        @foreach (var link in HubPageChromeService.FeedbackLinks)
+        {
+            <a class="inline-link" href="@link.Href">@link.Label</a>
+        }
+    </nav>
 </section>

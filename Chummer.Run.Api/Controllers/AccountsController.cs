@@ -420,14 +420,14 @@ public sealed class AccountsController : Controller
 
         string installSummary = hasLinkedInstall
             ? $"{linkedInstallCount} linked install{(linkedInstallCount == 1 ? string.Empty : "s")}."
-            : "No linked install yet.";
+            : "Link Chummer from your phone or computer.";
         if (pendingClaimCount > 0)
         {
             installSummary += $" {pendingClaimCount} setup code{(pendingClaimCount == 1 ? string.Empty : "s")} waiting.";
         }
 
         string supportSummary = supportCases.Count == 0
-            ? "No support case yet."
+            ? "Get help with Chummer or report a problem."
             : $"{supportCases.Count} support case{(supportCases.Count == 1 ? string.Empty : "s")}.";
         string campaignSummary = $"{campaignSpine.Dossiers.Count} runner{(campaignSpine.Dossiers.Count == 1 ? string.Empty : "s")}, {campaignSpine.Campaigns.Count} campaign{(campaignSpine.Campaigns.Count == 1 ? string.Empty : "s")}.";
         bool supporterActive = allowance?.SupporterActive ?? false;
@@ -441,6 +441,12 @@ public sealed class AccountsController : Controller
         var cards = new List<AccountHubCardViewModel>
         {
             new(
+                "Runners",
+                "Runners",
+                campaignSummary,
+                "Open roster",
+                "/account/roster"),
+            new(
                 "Installs",
                 "Installs",
                 installSummary,
@@ -448,12 +454,6 @@ public sealed class AccountsController : Controller
                 hasLinkedInstall ? "/account/access" : "/downloads",
                 hasLinkedInstall ? "Downloads" : "Installs",
                 hasLinkedInstall ? "/downloads" : "/account/access"),
-            new(
-                "Runners",
-                "Runners",
-                campaignSummary,
-                "Open Chummer",
-                "/account/roster"),
             new(
                 "Help",
                 "Help",
