@@ -13488,8 +13488,8 @@ Boundary:
 
         var manifest = _releaseSelection.ApplyAccessPolicy(_releases.LoadManifest());
         var chrome = await BuildPublicOrAuthenticatedChromeAsync(
-            "KARMA FORGE",
-            "Chummer-owned intake for house-rule, campaign, and table-friction requests.",
+            "Feature request",
+            "Suggest a change to Chummer for your game.",
             "/participate/karma-forge",
             cancellationToken);
         var releaseExperience = _releaseSelection.BuildExperience(manifest, Request.Headers.UserAgent.ToString(), chrome.Authenticated);
@@ -13498,8 +13498,8 @@ Boundary:
         return new KarmaForgeIntakePageViewModel(
             Chrome: chrome,
             Eyebrow: "Request intake",
-            Heading: "KARMA FORGE",
-            Intro: "Turn one table pain into a clear Chummer request before it drifts into generic feedback, unsupported roadmap claims, or implementation guesswork.",
+            Heading: "Feature request",
+            Intro: "Tell us what you want to do and how you handle it today.",
             CanonicalLane: _karmaForge.CanonicalLane,
             EntryLane: _karmaForge.EntryLane,
             DiscoveryCapability: BuildPublicHorizonCapability(

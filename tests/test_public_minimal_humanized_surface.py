@@ -712,11 +712,13 @@ def test_karma_forge_surfaces_use_plain_review_language() -> None:
     assert 'id="karma-forge-intake"' in karma_forge
     assert 'id="userWordsSummary"' in karma_forge
     assert 'id="currentWorkaround"' in karma_forge
-    assert "What slowed you down?" in karma_forge
+    assert '<h1 id="research-title">@ViewData["Title"]</h1>' in karma_forge
+    assert "What should Chummer let you do?" in karma_forge
     assert "review route" in combined
     assert "id=\"review-next-steps\"" in karma_submitted
     assert "Request intake" in controller
-    assert "Turn one table pain into a clear Chummer request" in controller
+    assert 'Heading: "Feature request"' in controller
+    assert "Tell us what you want to do and how you handle it today." in controller
     assert "KARMA FORGE request saved" in controller
     assert "The request is saved. Chummer can now show the likely review route and the next questions." in controller
     assert "Consent must be accepted before Chummer can save the request." in controller
