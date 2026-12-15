@@ -1467,7 +1467,7 @@ public sealed class PublicLandingReleaseTrustViewTests
     }
 
     [Fact]
-    public void ContactPageUsesDiscordOnly()
+    public void ContactPageOffersEmailAndDiscord()
     {
         string trustViewPath = RepoPaths.FromRoot("Chummer.Run.Api", "Views", "PublicLanding", "TrustPage.cshtml");
         string controllerPath = RepoPaths.FromRoot("Chummer.Run.Api", "Controllers", "PublicLandingController.cs");
@@ -1479,7 +1479,8 @@ public sealed class PublicLandingReleaseTrustViewTests
         Assert.Contains("Href: \"https://discord.gg/chummer\"", trustView, StringComparison.Ordinal);
         Assert.Contains("Label: \"Open Discord\"", trustView, StringComparison.Ordinal);
         Assert.Contains("string.Equals(Model.PageId, \"contact\"", trustView, StringComparison.Ordinal);
-        Assert.Contains("Use the Chummer5 Discord server.", controller, StringComparison.Ordinal);
+        Assert.Contains("Send a private message to the Chummer team", controller, StringComparison.Ordinal);
+        Assert.Contains("Send message", trustView, StringComparison.Ordinal);
         Assert.Contains("Normal questions and feedback belong in the Chummer5 server.", trustView, StringComparison.Ordinal);
         Assert.DoesNotContain("Title: \"Private form\"", trustView, StringComparison.Ordinal);
         Assert.DoesNotContain("Label: \"Open private form\"", trustView, StringComparison.Ordinal);

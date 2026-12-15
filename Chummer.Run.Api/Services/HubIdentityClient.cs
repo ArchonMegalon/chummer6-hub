@@ -137,6 +137,30 @@ public sealed class HubIdentityClient
         CancellationToken cancellationToken)
         => ResolveSubjectAsync(request, allowCachedSubject: false, cancellationToken);
 
+    public async Task<bool> SendContactAsync(ContactMessage message, CancellationToken cancellationToken)
+    {
+        if (AdminKey is null || message.ValidationError() is not null)
+            return false;
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/v1/identity/email/contact")
+        {
+            Content = JsonContent.Create(message)
+        };
+        request.Headers.Add("X-Identity-Admin-Key", AdminKey);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        try
+        {
+            using var response = await _httpClient.SendAsync(request, deadline.Token);
+            return response.StatusCode == HttpStatusCode.NoContent;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            _logger.LogWarning("Could not confirm contact message delivery.");
+            return false;
+        }
+    }
+
     public async Task<IdentitySubjectErasureResponse> EraseSubjectAsync(
         string subjectId,
         CancellationToken cancellationToken)

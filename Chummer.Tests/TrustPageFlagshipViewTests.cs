@@ -35,7 +35,7 @@ public sealed class TrustPageFlagshipViewTests
     }
 
     [Fact]
-    public void ContactPageShowsOnlyDiscordRoute()
+    public void ContactPageOffersPrivateEmailAndCommunityDiscord()
     {
         string trustViewPath = RepoPaths.FromRoot("Chummer.Run.Api", "Views", "PublicLanding", "TrustPage.cshtml");
         string trustView = File.ReadAllText(trustViewPath);
@@ -45,7 +45,9 @@ public sealed class TrustPageFlagshipViewTests
         Assert.Contains("Label: \"Open Discord\"", trustView, StringComparison.Ordinal);
         Assert.DoesNotContain("Title: \"Private form\"", trustView, StringComparison.Ordinal);
         Assert.DoesNotContain("Open private form", trustView, StringComparison.Ordinal);
-        Assert.DoesNotContain("<form class=\"settings-form\"", trustView, StringComparison.Ordinal);
+        Assert.Contains("action=\"/contact/message#email\"", trustView, StringComparison.Ordinal);
+        Assert.Contains("@Html.AntiForgeryToken()", trustView, StringComparison.Ordinal);
+        Assert.Contains("Send message", trustView, StringComparison.Ordinal);
         Assert.DoesNotContain("One problem per message keeps the reply clear.", trustView, StringComparison.Ordinal);
         Assert.DoesNotContain("Case-type guide", trustView, StringComparison.Ordinal);
     }

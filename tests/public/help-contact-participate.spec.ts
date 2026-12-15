@@ -78,7 +78,7 @@ test('help, contact, and participate keep public and private paths clear', async
 
   const contactPage = await openPublicPage(browser, '/contact');
   await expect(contactPage.getByRole('heading', { name: 'Contact' })).toBeVisible();
-  await expect(contactPage.locator('body')).toContainText('Use the Chummer5 Discord server.');
+  await expect(contactPage.getByRole('heading', { name: 'Email us' })).toBeVisible();
   await expect(contactPage.locator('body')).toContainText('Normal questions and feedback belong in the Chummer5 server.');
   await expect(contactPage.locator('body')).not.toContainText('Public ideas go to Participate. Private problems stay here.');
   await expect(contactPage.locator('body')).not.toContainText('Public requests belong on Participate.');

@@ -13,6 +13,24 @@ namespace Chummer.Tests;
 public sealed class HubApiGuardrailPolicyTests
 {
     [Fact]
+    public void ContactFormCanOnlyBeUsedOnceAndHasAnIndependentLimit()
+    {
+        using var tickets = new Chummer.Run.Api.Services.ContactFormTickets();
+        Guid id = tickets.Issue();
+        Assert.False(tickets.TryConsume(Guid.NewGuid()));
+        Assert.True(tickets.TryConsume(id));
+        Assert.False(tickets.TryConsume(id));
+
+        var context = new DefaultHttpContext();
+        context.Request.Path = "/contact/message";
+        string bucket = HubApiGuardrailPolicy.ResolveRateLimitBucket(context.Request);
+        Assert.Equal(HubApiGuardrailPolicy.ContactBucket, bucket);
+        Assert.Equal(3, HubApiRateLimiterFactory.ResolvePermitLimit(bucket, new HubApiGuardrailOptions()));
+        context.Request.Path = "/contact";
+        Assert.Equal(HubApiGuardrailPolicy.PublicPageBucket, HubApiGuardrailPolicy.ResolveRateLimitBucket(context.Request));
+    }
+
+    [Fact]
     public void Client_key_ignores_untrusted_forwarded_for_header()
     {
         var context = new DefaultHttpContext();

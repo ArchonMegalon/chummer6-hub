@@ -243,6 +243,57 @@ else if (!contactPage)
     </section>
 }
 
+@if (contactPage && Model.ContactForm is { } form)
+{
+    <section class="minimal-section minimal-section--tight" id="email" aria-labelledby="email-heading">
+        <div class="minimal-section__lead">
+            <h2 id="email-heading">@(form.Sent ? "Message sent" : "Email us")</h2>
+            @if (form.Sent)
+            {
+                <p role="status">Thanks for getting in touch. We’ll use your email address to reply.</p>
+                <a class="editorial-strip__action" href="/contact">Write another message</a>
+            }
+            else
+            {
+                <p>We’ll use your email address to reply. Leave out passwords and access codes.</p>
+            }
+        </div>
+        @if (!form.Sent)
+        {
+            <form id="contact-message" class="settings-form" method="post" action="/contact/message#email">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="submissionId" value="@form.SubmissionId.ToString("N")" />
+                @if (form.Error is not null)
+                {
+                    <p role="alert">@form.Error</p>
+                }
+                <label class="field" for="contact-email">
+                    <span>Your email</span>
+                    <input type="email" id="contact-email" name="replyEmail" value="@form.ReplyEmail" autocomplete="email" maxlength="320" readonly="@form.Unconfirmed" required />
+                </label>
+                <label class="field" for="contact-title">
+                    <span>Title</span>
+                    <input type="text" id="contact-title" name="title" value="@form.Title" maxlength="@Chummer.Run.Contracts.Identity.ContactMessage.TitleLimit" readonly="@form.Unconfirmed" required />
+                </label>
+                <label class="field" for="contact-text">
+                    <span>Message</span>
+                    <textarea id="contact-text" name="message" rows="6" maxlength="@Chummer.Run.Contracts.Identity.ContactMessage.MessageLimit" readonly="@form.Unconfirmed" required>@form.Message</textarea>
+                </label>
+                <div>
+                    @if (form.Unconfirmed)
+                    {
+                        <a class="editorial-strip__action" href="/contact">Open a new form</a>
+                    }
+                    else
+                    {
+                        <button class="button-like button-like--primary" type="submit">Send message</button>
+                    }
+                </div>
+            </form>
+        }
+    </section>
+}
+
 @if (contactPage)
 {
     <section class="minimal-section minimal-section--tight">

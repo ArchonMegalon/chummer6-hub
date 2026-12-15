@@ -44,6 +44,20 @@ public sealed class IdentityController : ControllerBase
         return CreatedAtAction(nameof(GetSubject), new { subjectId = issued.SubjectId }, issued);
     }
 
+    [HttpPost("email/contact")]
+    [RequestSizeLimit(48 * 1024)]
+    public async Task<IActionResult> SendContact([FromBody] ContactMessage? message, CancellationToken cancellationToken)
+    {
+        if (!IsAdminRouteAuthorized())
+            return StatusCode(StatusCodes.Status403Forbidden);
+        if (message is null || message.ValidationError() is not null)
+            return BadRequest();
+
+        return await _emailDelivery.SendContactAsync(message, cancellationToken)
+            ? NoContent()
+            : StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+
     [HttpPost("email/start")]
     [RequestSizeLimit(MaxRequestBodyBytes)]
     [ProducesResponseType<EmailAuthStartResponse>(StatusCodes.Status200OK)]

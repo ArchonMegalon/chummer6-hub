@@ -1460,6 +1460,15 @@ public sealed record SupportSubmittedPageViewModel(
     PublicTrustPulsePanelViewModel? TrustPulse = null,
     SignedInTrustStatusPanelViewModel? SignedInStatus = null);
 
+public sealed record ContactFormViewModel(
+    Guid SubmissionId,
+    string ReplyEmail = "",
+    string Title = "",
+    string Message = "",
+    string? Error = null,
+    bool Sent = false,
+    bool Unconfirmed = false);
+
 public sealed record TrustPageViewModel(
     string PageId,
     SiteChromeViewModel Chrome,
@@ -1477,7 +1486,8 @@ public sealed record TrustPageViewModel(
     PrivacyBoundaryPanelViewModel? PrivacyBoundary = null,
     PublicHorizonCapabilityViewModel? HorizonCapability = null,
     SharedArtifactSurfaceRoutesViewModel? SharedArtifacts = null,
-    PublicReleaseTruthProjectionDto? ReleaseTruthProjection = null);
+    PublicReleaseTruthProjectionDto? ReleaseTruthProjection = null,
+    ContactFormViewModel? ContactForm = null);
 
 public sealed record FaqEntryViewModel(
     string Question,

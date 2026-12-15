@@ -568,6 +568,77 @@ public sealed class IdentityEmailDeliveryServiceTests
         }
     }
 
+    [Theory]
+    [InlineData("two@example.test,other@example.test", "Question", "Hello")]
+    [InlineData("a@example.test\r\nBcc: other@example.test", "Help", "Hello")]
+    [InlineData("a@example.test", "Subject\nBcc: other@example.test", "Hello")]
+    [InlineData("a@example.test", " ", "Hello")]
+    [InlineData("a@example.test", "Help", "   ")]
+    public void RejectsMalformedContactMessages(string replyEmail, string title, string body)
+        => Assert.NotNull(new ContactMessage(Guid.NewGuid(), replyEmail, title, body).ValidationError());
+
+    [Fact]
+    public void BoundsContactMessageFields()
+    {
+        var valid = new ContactMessage(Guid.NewGuid(), "visitor@example.test", new string('t', 120), new string('m', 5000));
+        Assert.Null(valid.ValidationError());
+        Assert.NotNull((valid with { SubmissionId = Guid.Empty }).ValidationError());
+        Assert.NotNull((valid with { Title = valid.Title + "!" }).ValidationError());
+        Assert.NotNull((valid with { Message = valid.Message + "!" }).ValidationError());
+    }
+
+    [Theory]
+    [InlineData("inbox@example.test", 202, true)]
+    [InlineData("inbox@example.test", 500, false)]
+    [InlineData("inbox@example.test", 0, false)]
+    [InlineData(null, 202, false)]
+    public async Task ContactUsesOnlyOperatorInboxAndNeverFallsBack(string? recipient, int status, bool accepted)
+    {
+        var root = Directory.CreateTempSubdirectory("chummer-contact-");
+        try
+        {
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["CHUMMER_CONTACT_RECIPIENT_EMAIL"] = recipient,
+                ["IDENTITY_EMAIL_PROVIDER_ORDER"] = "emailit_api,smtp",
+                ["IDENTITY_EMAILIT_API_KEY"] = "fixture",
+                ["IDENTITY_EMAILIT_FROM_EMAIL"] = "team@example.test",
+                ["CHUMMER_IDENTITY_EMAIL_DELIVERY_STORE_PATH"] = Path.Combine(root.FullName, "mail.json")
+            }).Build();
+            var sent = new List<(string Key, string Body)>();
+            using var client = new HttpClient(new StubHttpMessageHandler(request =>
+            {
+                sent.Add((request.Headers.GetValues("Idempotency-Key").Single(),
+                    request.Content!.ReadAsStringAsync().GetAwaiter().GetResult()));
+                if (status == 0) throw new HttpRequestException("Unknown outcome");
+                return new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent("{}") };
+            }));
+            var service = new IdentityEmailDeliveryService(configuration, NullLogger<IdentityEmailDeliveryService>.Instance, client);
+            var input = new ContactMessage(Guid.NewGuid(), "visitor@example.test", "Grüße", "Hello\n<b>Leïla</b> 保護者");
+            Assert.Equal(accepted, await service.SendContactAsync(input, CancellationToken.None));
+            if (recipient is null)
+            {
+                Assert.Empty(sent);
+                return;
+            }
+            var (key, body) = Assert.Single(sent);
+            Assert.Equal($"contact_{input.SubmissionId:N}", key);
+            using JsonDocument document = JsonDocument.Parse(body);
+            var rootElement = document.RootElement;
+            Assert.Equal(recipient, rootElement.GetProperty("to").GetString());
+            Assert.Contains("team@example.test", rootElement.GetProperty("from").GetString());
+            Assert.Equal(input.ReplyEmail, rootElement.GetProperty("reply_to").GetString());
+            Assert.Equal("[Chummer] Grüße", rootElement.GetProperty("subject").GetString());
+            Assert.Contains(input.Message, rootElement.GetProperty("text").GetString());
+            Assert.Contains("&lt;b&gt;", rootElement.GetProperty("html").GetString());
+            Assert.False(rootElement.GetProperty("tracking").GetBoolean());
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
     private sealed class StubHttpMessageHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _handler;

@@ -6,12 +6,16 @@ public static class HubApiGuardrailPolicy
 {
     public const string ApiReadBucket = "api-read";
     public const string ApiWriteBucket = "api-write";
+    public const string ContactBucket = "contact-message";
     public const string PublicPageBucket = "public-page";
     public const string FileTransferBucket = "file-transfer";
     public const int AndroidDiagnosticBodyBytes = 2048;
 
     public static string ResolveRateLimitBucket(HttpRequest request)
     {
+        if (request.Path.StartsWithSegments("/contact/message", StringComparison.OrdinalIgnoreCase))
+            return ContactBucket;
+
         if (IsFileTransferPath(request.Path) || IsReleaseBundleUploadPath(request.Path))
         {
             return FileTransferBucket;

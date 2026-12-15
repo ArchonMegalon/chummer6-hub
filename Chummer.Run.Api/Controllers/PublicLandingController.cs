@@ -8164,13 +8164,72 @@ document.addEventListener('DOMContentLoaded', function () {
 
     [HttpGet("/contact")]
     [HttpHead("/contact")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [Produces("text/html")]
     public async Task<IActionResult> ContactPage(CancellationToken cancellationToken)
     {
-        var chrome = await BuildPublicOrAuthenticatedChromeAsync("Contact", "Use the Chummer5 Discord server.", "/contact", cancellationToken);
+        var tickets = HttpContext.RequestServices.GetRequiredService<ContactFormTickets>();
+        var form = TempData.Remove("ContactSent")
+            ? new ContactFormViewModel(Guid.Empty, Sent: true)
+            : new ContactFormViewModel(tickets.Issue());
+        return await RenderContactPageAsync(form, cancellationToken);
+    }
+
+    [HttpPost("/contact/message")]
+    [ValidateAntiForgeryToken]
+    [Consumes("application/x-www-form-urlencoded")]
+    [RequestFormLimits(ValueCountLimit = 8)]
+    [RequestSizeLimit(64 * 1024)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> SendContactMessage(
+        [FromForm] string? submissionId, [FromForm] string? replyEmail,
+        [FromForm] string? title, [FromForm] string? message,
+        [FromServices] ContactFormTickets tickets, CancellationToken cancellationToken)
+    {
+        Guid.TryParseExact(submissionId, "N", out var id);
+        var input = new Chummer.Run.Contracts.Identity.ContactMessage(
+            id, replyEmail ?? "", title ?? "", message ?? "");
+        var form = new ContactFormViewModel(id, input.ReplyEmail, input.Title, input.Message);
+        if (!tickets.TryConsume(id))
+        {
+            Response.StatusCode = StatusCodes.Status409Conflict;
+            return await RenderContactPageAsync(form with
+            {
+                Error = "This form expired or was already used. No new email was sent.",
+                Unconfirmed = true
+            }, cancellationToken);
+        }
+        if (input.ValidationError() is { } validationError)
+        {
+            Response.StatusCode = StatusCodes.Status400BadRequest;
+            return await RenderContactPageAsync(form with
+            {
+                SubmissionId = tickets.Issue(), Error = validationError
+            }, cancellationToken);
+        }
+
+        if (!await _identity.SendContactAsync(input, cancellationToken))
+        {
+            Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            return await RenderContactPageAsync(form with
+            {
+                Error = "We couldn’t confirm delivery. Keep a copy of your message. We won’t send it again automatically.",
+                Unconfirmed = true
+            }, cancellationToken);
+        }
+
+        TempData["ContactSent"] = true;
+        return Redirect("/contact#email");
+    }
+
+    private async Task<IActionResult> RenderContactPageAsync(ContactFormViewModel form, CancellationToken cancellationToken)
+    {
+        const string intro = "Send a private message to the Chummer team or join the community on Discord.";
+        var chrome = await BuildPublicOrAuthenticatedChromeAsync("Contact", intro, "/contact", cancellationToken);
         var manifest = _releaseSelection.ApplyAccessPolicy(_releases.LoadManifest());
         var releaseExperience = _releaseSelection.BuildExperience(manifest, Request.Headers.UserAgent.ToString(), chrome.Authenticated);
-        return View("~/Views/PublicLanding/TrustPage.cshtml", await BuildContactPageModelAsync(chrome, manifest, releaseExperience, cancellationToken));
+        var model = await BuildContactPageModelAsync(chrome, manifest, releaseExperience, cancellationToken);
+        return View("~/Views/PublicLanding/TrustPage.cshtml", model with { Intro = intro, ContactForm = form });
     }
 
     [HttpGet("/contact/submitted/{caseId}")]
