@@ -452,7 +452,7 @@ public sealed class AccountsController : Controller
                 installSummary,
                 hasLinkedInstall ? "Open installs" : "Open downloads",
                 hasLinkedInstall ? "/account/access" : "/downloads",
-                hasLinkedInstall ? "Downloads" : "Installs",
+                hasLinkedInstall ? "Downloads" : "Link a device",
                 hasLinkedInstall ? "/downloads" : "/account/access"),
             new(
                 "Help",

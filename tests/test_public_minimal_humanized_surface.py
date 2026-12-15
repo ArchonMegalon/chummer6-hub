@@ -2021,7 +2021,9 @@ def test_home_page_uses_account_language_for_return_surface_copy() -> None:
     ):
         assert forbidden not in home
 
-    assert '<section class="home-cockpit-strip" aria-label="Home summary">' in home
+    assert '<nav class="hub-desk__links" aria-label="Quick links">' in home
+    assert 'id="openSetupButton"' in home
+    assert 'The account cockpit answers this first' not in home
     assert '<section class="editorial-block">' in home
 
 

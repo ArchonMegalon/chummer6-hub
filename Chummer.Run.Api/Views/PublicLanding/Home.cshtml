@@ -234,21 +234,6 @@
         };
 
     var leadTravelDevice = leadWorkspaceServerPlane?.TravelMode.Devices.FirstOrDefault();
-    var homeContinuityHeadline = leadWorkspaceServerPlane?.NextSafeAction.Label
-        ?? (releasedOrNotifiedCases.Length > 0
-            ? "A next step is waiting"
-            : pendingClaims > 0
-                ? "A linked install still needs one step"
-                : claimedInstallations > 0
-                    ? "This account is already linked"
-                    : "Start the first linked install here");
-    var homeContinuitySummary = leadWorkspaceServerPlane?.NextSafeAction.Summary
-        ?? releasedOrNotifiedCases.FirstOrDefault()?.NextSafeAction
-        ?? (pendingClaims > 0
-            ? "Finish setup on the device that already has the build, then return here if you need to reconnect it."
-            : claimedInstallations > 0
-                ? "Downloads, support, and saved work stay attached to the same account."
-                : "Use this account if you want installs, support, and saved work tied together from the first launch.");
     var homeRoleSummary = !string.IsNullOrWhiteSpace(leadWorkspaceServerPlane?.Workspace.DeviceRoleSummary)
         ? PublicText(leadWorkspaceServerPlane!.Workspace.DeviceRoleSummary)
         : leadTravelDevice is not null
@@ -289,33 +274,28 @@
                     <a class="button-like button-like--primary" href="@ContextualPreviewHref(Model.PrimaryAction.Href)">@PublicText(Model.PrimaryAction.Label)</a>
                 }
             </article>
-            @if (restoreConflicts > 0 || pendingClaims > 0 || releasedOrNotifiedCases.Length > 0 || leadWorkspaceServerPlane is not null)
+            @if (restoreConflicts > 0)
             {
                 <article class="hub-desk__row">
                     <div>
-                        @if (restoreConflicts > 0)
-                        {
-                            <h2>Review your saved changes</h2>
-                            <p>@Model.CampaignSpine.Restore.ConflictSummaries[0]</p>
-                        }
-                        else
-                        {
-                            <h2>@homeContinuityHeadline</h2>
-                            <p>@homeContinuitySummary</p>
-                        }
+                        <h2>Review your saved changes</h2>
+                        <p>@Model.CampaignSpine.Restore.ConflictSummaries[0]</p>
                     </div>
-                    @if (restoreConflicts > 0 || leadWorkspaceServerPlane is not null)
-                    {
-                        <a class="inline-link" href="/account/roster">Open roster</a>
-                    }
-                    @if (releasedOrNotifiedCases.Length > 0)
-                    {
-                        <a class="inline-link" href="@releasedOrNotifiedCases[0].DetailHref">Open case</a>
-                    }
-                    @if (pendingClaims > 0)
-                    {
-                        <a class="inline-link" href="/account/access">Review installs</a>
-                    }
+                    <a class="inline-link" href="/account/roster">Open roster</a>
+                </article>
+            }
+            @if (pendingClaims > 0 && Model.PrimaryAction.Href != "/account/access")
+            {
+                <article class="hub-desk__row">
+                    <h2>Finish linking your device</h2>
+                    <a class="inline-link" href="/account/access">Review installs</a>
+                </article>
+            }
+            @if (releasedOrNotifiedCases.Length > 0 && Model.PrimaryAction.Href != releasedOrNotifiedCases[0].DetailHref)
+            {
+                <article class="hub-desk__row">
+                    <h2>Support update</h2>
+                    <a class="inline-link" href="@releasedOrNotifiedCases[0].DetailHref">Open case</a>
                 </article>
             }
         </div>
@@ -356,7 +336,7 @@
             }
             else
             {
-                <strong>No open issues</strong>
+                <strong>No new updates</strong>
                 <p>You can reach us from Support.</p>
             }
         </article>
