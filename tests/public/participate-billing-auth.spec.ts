@@ -175,6 +175,9 @@ test('billing and participate stay first-party for guests and signed-in users', 
   await expect(page.locator('body')).not.toContainText('ProductLift');
   await expect(page.locator('body')).not.toContainText('Log in');
   await expect(page.locator('body')).not.toContainText('Sign up');
+  await menu.locator('summary').click();
+  await expect(menu.getByRole('link', { name: 'Research interviews', exact: true })).toHaveAttribute('href', '/participate/karma-forge#research-interviews');
+  await expect(menu.getByRole('link', { name: 'Account', exact: true })).toHaveAttribute('href', '/account');
   const signedInParticipateSurface = 'first_party_hosted_board_frame';
   await page.close();
   await context.close();

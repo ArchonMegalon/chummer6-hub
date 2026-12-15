@@ -2386,7 +2386,7 @@ public sealed class PublicLandingController : Controller
             EntrySummary: entrySummary);
     }
 
-    private static SiteChromeViewModel BuildParticipateShellChrome(string currentPath, AuthenticatedHubSubject? subject)
+    private SiteChromeViewModel BuildParticipateShellChrome(string currentPath, AuthenticatedHubSubject? subject)
         => new(
             Title: "Participate",
             Description: "Participate",
@@ -2394,7 +2394,14 @@ public sealed class PublicLandingController : Controller
             PrimaryNavigation: Array.Empty<PublicNavigationLink>(),
             SecondaryNavigation: Array.Empty<PublicNavigationLink>(),
             UtilityNavigation: Array.Empty<PublicNavigationLink>(),
-            HeaderActions: Array.Empty<SiteChromeActionViewModel>(),
+            HeaderActions: subject is null
+                ? Array.Empty<SiteChromeActionViewModel>()
+                : _chrome.BuildAuthenticatedChrome(
+                    "Participate",
+                    "Participate",
+                    currentPath,
+                    string.IsNullOrWhiteSpace(subject.DisplayName) ? "Signed in" : subject.DisplayName,
+                    subject.Email).HeaderActions,
             PublicPrimaryCta: null,
             Authenticated: subject is not null,
             SignedInLabel: subject is null
