@@ -11918,3 +11918,26 @@ body {
   }
   .hub-desk__row .minimal-actions .button-like { width: auto; }
 }
+/* Keep the account menu reachable above the voting board. */
+.shell-authenticated.route-participate.surface-participate .site-header {
+  display: block;
+}
+.shell-authenticated.route-participate.surface-participate .site-main {
+  min-height: calc(100svh - 4.5rem);
+}
+.shell-authenticated.route-participate .participate-shell {
+  height: max(23rem, calc(100svh - 4.5rem));
+}
+.participate-hosted:has(> .inline-link) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.participate-hosted > .inline-link {
+  grid-row: 1;
+  align-self: center;
+  font-size: .9rem;
+  padding: .5rem;
+}
+.participate-hosted > .inline-link[target="_blank"] { grid-column: 2; }
+.participate-hosted > :is(.participate-hosted__frame-shell, .participate-board-fallback) {
+  grid-column: 1 / -1;
+}
