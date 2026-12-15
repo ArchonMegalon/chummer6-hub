@@ -15,6 +15,7 @@ namespace Chummer.Run.Identity.Services;
 public interface IIdentityEmailDeliveryService
 {
     IdentityEmailDeliveryResult DeliverMagicLink(string email, string displayName, string ticketId, string? nextPath, DateTimeOffset expiresAtUtc);
+    Task<bool> SendContactAsync(ContactMessage message, CancellationToken cancellationToken) => Task.FromResult(false);
     IdentityEmailDeliveryStatusResponse GetStatus();
     void RecordStartGuardrailBlock(string email, string deliveryMode, string previewNote);
     IdentityEmailWebhookAckResponse RecordEmailitWebhook(JsonElement payload);
@@ -74,6 +75,9 @@ public sealed class IdentityEmailDeliveryService : IIdentityEmailDeliveryService
         public string TransportKey => "emailit_api";
 
         public IdentityEmailTransportResult Send(IdentityEmailMessage message)
+            => SendAsync(message, CancellationToken.None).GetAwaiter().GetResult();
+
+        public async Task<IdentityEmailTransportResult> SendAsync(IdentityEmailMessage message, CancellationToken cancellationToken)
         {
             var apiKey = ResolveEmailitApiKey(_configuration);
             if (string.IsNullOrWhiteSpace(apiKey) || string.IsNullOrWhiteSpace(message.FromEmail))
@@ -109,8 +113,8 @@ public sealed class IdentityEmailDeliveryService : IIdentityEmailDeliveryService
                     Encoding.UTF8,
                     "application/json");
 
-                using var response = _httpClient.SendAsync(request).GetAwaiter().GetResult();
-                var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                 {
                     return new IdentityEmailTransportResult(
@@ -124,19 +128,19 @@ public sealed class IdentityEmailDeliveryService : IIdentityEmailDeliveryService
                 }
 
                 var providerMessageId = ExtractProviderMessageId(body);
-                _logger.LogInformation("Delivered Chummer sign-in link to {Email} via Emailit API.", message.RecipientEmail);
+                _logger.LogInformation("Emailit accepted Chummer email of type {Kind}.", message.EmailKind);
                 return new IdentityEmailTransportResult(
                     TransportKey,
                     $"emailit_api_{message.EmailKind}",
                     Delivered: true,
-                    PreviewNote: $"A sign-in link was sent to {message.RecipientEmail}.",
+                    PreviewNote: message.EmailKind == "contact" ? "Message accepted." : $"A sign-in link was sent to {message.RecipientEmail}.",
                     Status: "accepted",
                     ProviderMessageId: providerMessageId,
                     Configured: true);
             }
             catch (Exception)
             {
-                _logger.LogWarning("Emailit sign-in delivery outcome is unavailable.");
+                _logger.LogWarning("Emailit delivery outcome for {Kind} is unavailable.", message.EmailKind);
                 return new IdentityEmailTransportResult(
                     TransportKey,
                     "emailit_api_failed",
@@ -305,6 +309,33 @@ public sealed class IdentityEmailDeliveryService : IIdentityEmailDeliveryService
         _primaryStore = primaryStore;
         _storagePath = ResolveStoragePath(configuration);
         LoadSnapshot();
+    }
+
+    public async Task<bool> SendContactAsync(ContactMessage message, CancellationToken cancellationToken)
+    {
+        string? recipient = _configuration["CHUMMER_CONTACT_RECIPIENT_EMAIL"]?.Trim();
+        string? sender = ResolveFromEmail();
+        if (message.ValidationError() is not null || !EmailAuthStartRequest.IsSingleMailbox(recipient)
+            || !EmailAuthStartRequest.IsSingleMailbox(sender))
+            return false;
+
+        // A public submission must never trigger a sign-in, a reply to the
+        // visitor or a fallback send after an uncertain provider response.
+        var transport = CreateTransportOrder().OfType<EmailitApiIdentityEmailTransport>().FirstOrDefault();
+        if (transport is null)
+            return false;
+
+        string reply = message.ReplyEmail.Trim();
+        string text = $"From {reply} (unverified)\n\n{message.Message}";
+        var envelope = new IdentityEmailMessage(
+            EmailKind: "contact", RecipientEmail: recipient!, RecipientName: "Chummer",
+            FromEmail: sender!, FromName: ResolveFromName(), ReplyTo: reply,
+            Subject: $"[Chummer] {message.Title.Trim()}", TextBody: text,
+            HtmlBody: $"<div style=\"white-space:pre-wrap\">{WebUtility.HtmlEncode(text)}</div>",
+            IdempotencyKey: $"contact_{message.SubmissionId:N}",
+            Meta: new Dictionary<string, string> { ["purpose"] = "contact" });
+        var result = await transport.SendAsync(envelope, cancellationToken).ConfigureAwait(false);
+        return result.Delivered;
     }
 
     public IdentityEmailDeliveryResult DeliverMagicLink(string email, string displayName, string ticketId, string? nextPath, DateTimeOffset expiresAtUtc)

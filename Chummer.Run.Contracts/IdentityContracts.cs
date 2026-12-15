@@ -38,6 +38,27 @@ public sealed record EmailAuthStartRequest(
             && string.Equals(parsed.Address, value.Trim(), StringComparison.OrdinalIgnoreCase);
 }
 
+// No recipient or sender fields. Only Identity can select those mailboxes.
+public sealed record ContactMessage(Guid SubmissionId, string ReplyEmail, string Title, string Message)
+{
+    public const int TitleLimit = 120;
+    public const int MessageLimit = 5000;
+
+    public string? ValidationError()
+    {
+        if (!EmailAuthStartRequest.IsSingleMailbox(ReplyEmail)
+            || ReplyEmail.IndexOfAny([',', ';', '\u2028', '\u2029']) >= 0)
+            return "Enter one email address so we can reply.";
+        if (string.IsNullOrWhiteSpace(Title) || Title.Length > TitleLimit
+            || Title.Any(char.IsControl) || Title.IndexOfAny(['\u2028', '\u2029']) >= 0)
+            return $"Enter a title of up to {TitleLimit} characters on one line.";
+        if (string.IsNullOrWhiteSpace(Message) || Message.Length > MessageLimit
+            || Message.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t')))
+            return $"Enter a message of up to {MessageLimit} characters.";
+        return SubmissionId == Guid.Empty ? "Open a new contact form to send a message." : null;
+    }
+}
+
 public sealed record EmailAuthStartResponse(
     string TicketId,
     string SubjectId,

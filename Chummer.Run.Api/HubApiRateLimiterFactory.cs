@@ -32,6 +32,7 @@ public static class HubApiRateLimiterFactory
     public static int ResolvePermitLimit(string bucket, HubApiGuardrailOptions options)
         => bucket switch
         {
+            HubApiGuardrailPolicy.ContactBucket => 3,
             HubApiGuardrailPolicy.ApiReadBucket => options.ApiReadRequestsPerMinute,
             HubApiGuardrailPolicy.ApiWriteBucket => options.ApiWriteRequestsPerMinute,
             HubApiGuardrailPolicy.FileTransferBucket => options.FileTransferRequestsPerMinute,

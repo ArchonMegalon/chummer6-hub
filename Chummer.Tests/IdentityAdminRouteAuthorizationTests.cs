@@ -68,6 +68,17 @@ public sealed class IdentityAdminRouteAuthorizationTests
         AssertForbiddenWithoutServiceCall(result, identity);
     }
 
+    [Fact]
+    public async Task ContactRequiresTheInternalKey()
+    {
+        var controller = BuildController(new FakeIdentityAccessService(), ConfiguredKey, null);
+        var message = new ContactMessage(Guid.NewGuid(), "sender@example.test", "Question", "A private message");
+
+        var result = await controller.SendContact(message, CancellationToken.None);
+
+        Assert.Equal(403, Assert.IsType<StatusCodeResult>(result).StatusCode);
+    }
+
     private static IdentitySessionIssueRequest BuildRequest()
         => new("subject.test", "Test Subject", null);
 

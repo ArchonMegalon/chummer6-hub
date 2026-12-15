@@ -65,13 +65,13 @@ test('help page stays practical instead of exposing internal policy language', a
   expect(bodyText).not.toContain('mystery math');
 });
 
-test('contact page stays Discord-only without extra ceremony', async ({ page }) => {
+test('contact offers email and Discord without extra ceremony', async ({ page }) => {
   await page.goto(`${baseUrl}/contact`, { waitUntil: 'domcontentloaded' });
 
   const bodyText = ((await page.locator('body').textContent()) || '').replace(/\s+/g, ' ');
 
   await expect(page.locator('h1')).toContainText('Contact');
-  expect(bodyText).toContain('Use the Chummer5 Discord server.');
+  expect(bodyText).toContain('Send a private message to the Chummer team');
   expect(bodyText).toContain('Normal questions and feedback belong in the Chummer5 server.');
   expect(bodyText).toContain('Chummer5 Discord');
   expect(bodyText).not.toContain('Discord or private');

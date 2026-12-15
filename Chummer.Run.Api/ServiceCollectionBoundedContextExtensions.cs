@@ -493,6 +493,7 @@ internal static class ServiceCollectionBoundedContextExtensions
         services.AddSingleton<HubIdentityHintCookieService>();
         services.AddSingleton<HubIdentitySubjectCache>();
         services.AddHttpClient<FleetBridgeService>();
+        services.AddSingleton<ContactFormTickets>();
         services.AddHttpClient<HubIdentityClient>();
         services.AddHttpClient<IHostedBuildAccountErasureClient, HostedBuildAccountErasureClient>();
         services.AddSingleton<AccountErasureJournalStore>();
