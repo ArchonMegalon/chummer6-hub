@@ -2,6 +2,7 @@
 @{
     ViewData["Title"] = "Chummer — Shadowrun character manager";
     ViewData["Chrome"] = Model.Chrome;
+    ViewData["CompactReleaseNotice"] = true;
     ViewData["SurfaceClass"] = "surface-landing surface-minimal";
     static string PlatformLabel(string platform) => platform switch
     {
@@ -16,7 +17,7 @@
     var availabilityClaimsAllowed = Model.ReleaseTruthProjection?.AvailabilityClaimsAllowed == true;
     var publicPlatformSummary = !availabilityClaimsAllowed
         ? publicPlatformLabels.Length == 0
-            ? "No authority-bound installer availability is published right now."
+            ? "No public installer right now."
             : $"Listed for review: {string.Join(", ", publicPlatformLabels)}. Availability is not asserted."
         : publicPlatformLabels.Length switch
     {
@@ -36,12 +37,11 @@
     var playAnalyticsEvent = "homepage_open_play";
 }
 
-<partial name="_ReleaseTruthProjection" model="Model.ReleaseTruthProjection" />
-
 <section class="minimal-hero" data-homepage-section="hero">
     <div class="minimal-hero__copy">
         <h1>Chummer</h1>
         <p class="minimal-hero__lead">A Shadowrun character manager for clean sheets and faster tables.</p>
+        <partial name="_ReleaseTruthProjection" model="Model.ReleaseTruthProjection" />
         <div class="minimal-actions" aria-label="Main actions">
             <a class="button-like button-like--primary" href="/downloads" title="Download Chummer" aria-label="Download Chummer" data-analytics-event="homepage_open_downloads" data-analytics-surface="minimal_home" data-analytics-label="Download Chummer">Download Chummer</a>
             <details class="site-account-menu site-open-chummer-menu minimal-open-chummer">
@@ -69,8 +69,11 @@
                 </div>
             </details>
         </div>
-        <p class="minimal-meta">@publicPlatformSummary</p>
-        <p class="minimal-meta">@publicReleasePostureSummary</p>
+        <details class="minimal-details">
+            <summary>Release details</summary>
+            <p class="minimal-meta">@publicPlatformSummary</p>
+            <p class="minimal-meta">@publicReleasePostureSummary</p>
+        </details>
         <p class="minimal-inline-links">
             <a href="@entryHref" data-analytics-event="homepage_open_account" data-analytics-surface="minimal_home" data-analytics-label="@entryLabel">@entryLabel</a>
             <a href="/help" data-analytics-event="homepage_open_help" data-analytics-surface="minimal_home" data-analytics-label="Help">Help</a>

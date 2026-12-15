@@ -11880,6 +11880,13 @@ body {
 .route-landing .minimal-hero__visual--preview { max-width: none; }
 .route-landing .minimal-hero__preview-image { width: 100%; height: auto; object-fit: contain; }
 .route-landing .minimal-hero__copy { gap: .5rem; }
+.route-landing .hub-release-notice {
+  margin: .25rem 0;
+  color: var(--minimal-muted);
+  font-size: .92rem;
+  line-height: 1.5;
+}
+.route-landing .hub-release-notice strong { color: var(--minimal-accent, #dfc27a); }
 .route-landing .minimal-hero h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); }
 .route-landing .minimal-hero__lead { font-size: 1rem; }
 @media (min-width: 760px) {
