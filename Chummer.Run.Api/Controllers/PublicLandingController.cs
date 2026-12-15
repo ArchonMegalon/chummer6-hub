@@ -2334,6 +2334,16 @@ public sealed class PublicLandingController : Controller
         bool loadedFromBoard = visiblePosts.Length > 0;
         string? boardShellHref = hostedBoardAvailable ? BuildParticipateBoardRouteHref(normalizedBoardPath) : null;
         string? embeddedBoardHref = hostedBoardAvailable ? BuildParticipateFrameHref(normalizedBoardPath) : null;
+        // A public board can run on its own origin without enabling the hosted API and asset proxies.
+        if (hostedBoardUpstream is null
+            && Uri.TryCreate(_configuration["CHUMMER_PRODUCTLIFT_EMBED_URL"], UriKind.Absolute, out var board)
+            && board.Scheme == Uri.UriSchemeHttps && board.IsDefaultPort && board.UserInfo.Length == 0
+            && board.Host.EndsWith(".productlift.dev", StringComparison.OrdinalIgnoreCase))
+        {
+            embeddedBoardHref = board.GetLeftPart(UriPartial.Authority) + "/";
+            boardShellHref = embeddedBoardHref;
+            hostedBoardAvailable = true;
+        }
         string? entryHref = subject is null
             ? BuildParticipateSignInHref("/participate")
             : "/account";

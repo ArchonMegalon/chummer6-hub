@@ -164,6 +164,24 @@
     <div class="route-choice-grid">
         @foreach (var stage in Model.ExternalStages)
         {
+            if (stage.StageKey == "adaptive_interview")
+            {
+                <article class="route-choice-card" id="research-interviews" tabindex="-1">
+                    <h3>Research interviews</h3>
+                    <p>Tell us what slowed down your last session and how you worked around it.</p>
+                    @if (Uri.TryCreate(stage.ActionHref, UriKind.Absolute, out var interview)
+                        && interview.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(interview.UserInfo))
+                    {
+                        <a class="editorial-strip__action" href="@stage.ActionHref" rel="noreferrer">Start interview on ICanpreneur</a>
+                    }
+                    else
+                    {
+                        <p>No interview is open right now. To volunteer, describe your experience below and check “Chummer may follow up” under Consent and boundaries.</p>
+                        <a class="editorial-strip__action" href="#karma-forge-intake">Share your experience</a>
+                    }
+                </article>
+                continue;
+            }
             <article class="route-choice-card">
                 <span class="tag">@SanitizePublicText(stage.PublicLabel)</span>
                 <h3>@SanitizePublicText(stage.Status.Replace("_", " ", StringComparison.OrdinalIgnoreCase))</h3>

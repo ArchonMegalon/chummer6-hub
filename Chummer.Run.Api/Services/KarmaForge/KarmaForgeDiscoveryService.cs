@@ -1234,7 +1234,7 @@ public sealed class KarmaForgeSubmissionRequest
     public string ImpactNotes { get; set; } = string.Empty;
     public string ShareabilityNotes { get; set; } = string.Empty;
     public string ReplyEmail { get; set; } = string.Empty;
-    public bool FollowUpAllowed { get; set; } = true;
+    public bool FollowUpAllowed { get; set; }
     public bool QuoteAllowed { get; set; }
     public bool ConsentAccepted { get; set; }
 }
