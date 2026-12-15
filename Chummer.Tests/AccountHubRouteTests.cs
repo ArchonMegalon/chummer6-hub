@@ -268,9 +268,12 @@ public sealed class AccountHubRouteTests
         Assert.Equal("1 book each month. Same app.", model.MembershipSummary);
         Assert.Equal("1 of 1 Origin Book left this month.", model.BookQuotaSummary);
         Assert.Equal(4, model.Cards.Count);
-        Assert.Equal("Installs", model.Cards[0].Title);
-        Assert.Equal("Runners", model.Cards[1].Title);
-        Assert.Equal("/account/roster", model.Cards[1].PrimaryHref);
+        Assert.Equal("Runners", model.Cards[0].Title);
+        Assert.Equal("Open roster", model.Cards[0].PrimaryLabel);
+        Assert.Equal("/account/roster", model.Cards[0].PrimaryHref);
+        Assert.Equal("Installs", model.Cards[1].Title);
+        Assert.Single(model.Chrome.HeaderActions, action => action.Label == "Ideas & voting" && action.Href == "/participate");
+        Assert.Single(model.Chrome.HeaderActions, action => action.Label == "Research interviews" && action.Href == "/participate/karma-forge#research-interviews");
         Assert.Equal("Help", model.Cards[2].Title);
         Assert.Equal("Membership", model.Cards[3].Title);
         Assert.Equal("Become supporter", model.Cards[3].PrimaryLabel);

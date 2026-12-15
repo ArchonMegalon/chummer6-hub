@@ -10,8 +10,16 @@
 <section class="participate-shell route-anchor-target" aria-labelledby="partizipate-title">
     <div class="participate-hosted">
         <h1 id="partizipate-title" class="sr-only">Participate</h1>
+        @if (Model.Chrome.Authenticated)
+        {
+            <a class="inline-link" href="/account">Back to account</a>
+        }
         @if (hasHostedBoard)
         {
+            @if (Model.DirectBoardHref == Model.EmbeddedBoardHref)
+            {
+                <a class="inline-link" href="@Model.DirectBoardHref" target="_blank" rel="noopener noreferrer">Open board in a new tab</a>
+            }
             <div class="participate-hosted__frame-shell" aria-labelledby="partizipate-title">
                 <iframe
                     class="participate-hosted__frame"

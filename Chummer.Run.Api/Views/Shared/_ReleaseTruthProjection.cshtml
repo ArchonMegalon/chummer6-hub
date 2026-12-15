@@ -3,7 +3,20 @@
 @if (Model is not null)
 {
     <script id="chummer-release-truth" type="application/json">@Html.Raw(JsonSerializer.Serialize(Model, new JsonSerializerOptions(JsonSerializerDefaults.Web)))</script>
-    @if (Model.ReviewBannerRequired)
+    @if (Model.ReviewBannerRequired && ViewData["CompactReleaseNotice"] is true)
+    {
+        <p class="hub-release-notice" data-release-truth-banner="@Model.ReleaseDecisionStatus" role="status">
+            @if (Model.ReviewRequiredPublicByteHandoffsAllowed)
+            {
+                <strong>Preview only.</strong> <text>Check compatibility before installing. Windows and SR6 testing is still in progress.</text>
+            }
+            else
+            {
+                <strong>Downloads paused.</strong> <text>This release is still under review.</text>
+            }
+        </p>
+    }
+    else if (Model.ReviewBannerRequired)
     {
         <section class="minimal-section minimal-section--tight" data-release-truth-banner="@Model.ReleaseDecisionStatus" role="status">
             <div class="minimal-status-pill">

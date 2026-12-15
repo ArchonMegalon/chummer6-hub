@@ -159,7 +159,7 @@
     var contextualDownloadsHref = string.IsNullOrWhiteSpace(Model.ReleaseExperience.Recommended?.DispatchHref)
         ? "/downloads"
         : Model.ReleaseExperience.Recommended.DispatchHref;
-    var openSetupDialog = showOnboarding || showSetupSection;
+    var openSetupDialog = showSetupSection;
     var heading = Model.CurrentSection switch
     {
         "access" => "Installs",
@@ -167,13 +167,6 @@
         "setup" => "Finish setup",
         _ => $"Welcome back, {Model.User.DisplayName}"
     };
-    var summary = Model.CurrentSection switch
-    {
-        "work" => "Return to runners, campaigns, and the next useful thing to open.",
-        "setup" => "Finish the short setup flow first, then come back to installs and campaigns with a steadier account.",
-        _ => "Pick up where you left off: finish the basics, install the current release, and keep track of what is planned next."
-    };
-
     string ContextualPreviewHref(string? href)
     {
         var resolvedHref = string.IsNullOrWhiteSpace(href) ? "/downloads" : href;
@@ -241,21 +234,6 @@
         };
 
     var leadTravelDevice = leadWorkspaceServerPlane?.TravelMode.Devices.FirstOrDefault();
-    var homeContinuityHeadline = leadWorkspaceServerPlane?.NextSafeAction.Label
-        ?? (releasedOrNotifiedCases.Length > 0
-            ? "A next step is waiting"
-            : pendingClaims > 0
-                ? "A linked install still needs one step"
-                : claimedInstallations > 0
-                    ? "This account is already linked"
-                    : "Start the first linked install here");
-    var homeContinuitySummary = leadWorkspaceServerPlane?.NextSafeAction.Summary
-        ?? releasedOrNotifiedCases.FirstOrDefault()?.NextSafeAction
-        ?? (pendingClaims > 0
-            ? "Finish setup on the device that already has the build, then return here if you need to reconnect it."
-            : claimedInstallations > 0
-                ? "Downloads, support, and saved work stay attached to the same account."
-                : "Use this account if you want installs, support, and saved work tied together from the first launch.");
     var homeRoleSummary = !string.IsNullOrWhiteSpace(leadWorkspaceServerPlane?.Workspace.DeviceRoleSummary)
         ? PublicText(leadWorkspaceServerPlane!.Workspace.DeviceRoleSummary)
         : leadTravelDevice is not null
@@ -274,37 +252,67 @@
                 : "Nothing urgent changed. This account is ready for the next install, return, or support step.");
 }
 
-<section class="home-command">
-    <div class="home-command__intro">
-        <p class="eyebrow">Home</p>
-        <h1 class="page-title">@heading</h1>
-        <p class="page-copy">@summary</p>
-    </div>
-</section>
-
-<div class="sr-only" aria-hidden="true">
-    @Html.AntiForgeryToken()
-</div>
-
-<section class="home-cockpit-strip" aria-label="Home summary">
-    <div class="home-cockpit-strip__lead">
-        <p class="eyebrow">Home</p>
-        <h2>@homeContinuityHeadline</h2>
-        <p>@homeContinuitySummary</p>
-        <div class="stacked-actions">
-            @if (primaryActionTargetsSetup && showSetupSection)
+<section class="hub-desk">
+    <header class="hub-desk__heading">
+        <h1>@heading</h1>
+        <a class="inline-link" href="/account">Account</a>
+    </header>
+    @if (showOverviewSection)
+    {
+        <div class="hub-desk__rows">
+            <article class="hub-desk__row">
+                <div>
+                    <h2 id="setupCardTitle">@(primaryActionTargetsSetup ? "Set up your profile" : PublicText(Model.PrimaryAction.Title))</h2>
+                    <p id="setupCardCopy">@(primaryActionTargetsSetup ? "Choose your name, time zone and recovery options." : PublicText(Model.PrimaryAction.Summary))</p>
+                </div>
+                @if (primaryActionTargetsSetup)
+                {
+                    <button class="button-like button-like--primary" type="button" data-open-onboarding id="openSetupButton">Finish setup</button>
+                }
+                else
+                {
+                    <a class="button-like button-like--primary" href="@ContextualPreviewHref(Model.PrimaryAction.Href)">@PublicText(Model.PrimaryAction.Label)</a>
+                }
+            </article>
+            @if (restoreConflicts > 0)
             {
-                <button class="button-like button-like--primary" type="button" data-open-onboarding>@PublicText(Model.PrimaryAction.Label)</button>
+                <article class="hub-desk__row">
+                    <div>
+                        <h2>Review your saved changes</h2>
+                        <p>@Model.CampaignSpine.Restore.ConflictSummaries[0]</p>
+                    </div>
+                    <a class="inline-link" href="/account/roster">Open roster</a>
+                </article>
             }
-            else
+            @if (pendingClaims > 0 && Model.PrimaryAction.Href != "/account/access")
             {
-                <a class="button-like button-like--primary" href="@ContextualPreviewHref(Model.PrimaryAction.Href)">@PublicText(Model.PrimaryAction.Label)</a>
+                <article class="hub-desk__row">
+                    <h2>Finish linking your device</h2>
+                    <a class="inline-link" href="/account/access">Review installs</a>
+                </article>
             }
-            <a class="button-like button-like--secondary" href="/account/access">Open installs</a>
-            <a class="button-like button-like--ghost" href="/downloads">Open downloads</a>
+            @if (releasedOrNotifiedCases.Length > 0 && Model.PrimaryAction.Href != releasedOrNotifiedCases[0].DetailHref)
+            {
+                <article class="hub-desk__row">
+                    <h2>Support update</h2>
+                    <a class="inline-link" href="@releasedOrNotifiedCases[0].DetailHref">Open case</a>
+                </article>
+            }
         </div>
-    </div>
-    <div class="home-cockpit-strip__panel">
+        <nav class="hub-desk__links" aria-label="Quick links">
+            <a class="inline-link" href="/account/roster">Runners</a>
+            <a class="inline-link" href="/groups">Groups</a>
+            <a class="inline-link" href="@contextualDownloadsHref">Downloads</a>
+            <a class="inline-link" href="/account/support">Support</a>
+        </nav>
+    }
+</section>
+<div class="sr-only" aria-hidden="true">@Html.AntiForgeryToken()</div>
+
+<section class="editorial-block">
+    <details class="details-drawer">
+        <summary>Recent changes and release details</summary>
+        <div class="home-cockpit-strip__panel">
         <article class="home-cockpit-strip__fact">
             <span>Install</span>
             <strong>@homeRoleSummary</strong>
@@ -313,7 +321,6 @@
         <article class="home-cockpit-strip__fact">
             <span>Recent change</span>
             <strong>@homeWhatChangedSummary</strong>
-            <p>The account cockpit answers this first so you know whether to continue, recover, or wait.</p>
         </article>
         <article class="home-cockpit-strip__fact">
             <span>Support</span>
@@ -329,8 +336,8 @@
             }
             else
             {
-                <strong>Calm return path</strong>
-                <p>No support issue is blocking the next install, return, or recovery step right now.</p>
+                <strong>No new updates</strong>
+                <p>You can reach us from Support.</p>
             }
         </article>
         <article class="home-cockpit-strip__fact">
@@ -339,11 +346,6 @@
             <p>@TrustRowValue(Model.SignedInStatus, "Current caution", "Open current release for the latest notes.")</p>
         </article>
     </div>
-</section>
-
-<section class="editorial-block">
-    <details class="details-drawer">
-        <summary>Release and access</summary>
         @if (showStatusDrawer)
         {
             @await Html.PartialAsync("~/Views/Shared/_SignedInTrustStatusPanel.cshtml", Model.SignedInStatus)
@@ -372,37 +374,6 @@
 
 <section class="home-dashboard home-dashboard--focus">
     <div class="home-dashboard__main">
-        @if (showOverviewSection)
-        {
-            <div class="home-action-grid">
-                <article class="app-action-card app-action-card--primary">
-                    <span class="tag">@PublicText(Model.PrimaryAction.Eyebrow)</span>
-                    <h2 id="setupCardTitle">@PublicText(Model.PrimaryAction.Title)</h2>
-                    <p id="setupCardCopy">@PublicText(Model.PrimaryAction.Summary)</p>
-                    @if (primaryActionTargetsSetup && showSetupSection)
-                    {
-                        <button class="button-like button-like--primary" type="button" data-open-onboarding id="openSetupButton">@PublicText(Model.PrimaryAction.Label)</button>
-                    }
-                    else
-                    {
-                        <a class="button-like button-like--primary" href="@ContextualPreviewHref(Model.PrimaryAction.Href)" id="openSetupButton">@PublicText(Model.PrimaryAction.Label)</a>
-                    }
-                </article>
-                <article class="app-action-card">
-                    <span class="tag">Current release</span>
-                    <h2>Use the current release</h2>
-                    <p>See what changed, what is working today, and whether now is the right moment to install or update.</p>
-                    <a class="button-like button-like--secondary" href="/now">Open current release</a>
-                </article>
-                <article class="app-action-card">
-                    <span class="tag">Installs</span>
-                    <h2>Link or recover this copy</h2>
-                    <p>Open one quiet place for linking, recovery, and install help.</p>
-                    <a class="button-like button-like--ghost" href="/account/access">Open installs</a>
-                </article>
-            </div>
-        }
-
         @if (showWorkSection && (!showOnboarding || effectiveWorkSurfaceReady))
         {
             <section class="release-shelf release-shelf--manual">
@@ -410,7 +381,7 @@
                                 <div class="home-stream__column">
                                     <div class="home-stream__lead">
                                         <p class="eyebrow">Campaigns</p>
-                                        <h2 class="home-stream__title">Return to the last real session</h2>
+                                        <h2 class="home-stream__title">Continue your session</h2>
                                         @* Campaign return. GM readiness cues. *@
                                         <p class="home-stream__summary">Dossiers, runs, and current continuity stay visible here so Home can point to the next useful page without turning into the full workbench.</p>
                                         <p class="muted-copy">The short list stays here before you open the deeper campaign pages.</p>
@@ -1229,7 +1200,7 @@
             <section class="release-footnote">
                 <p class="eyebrow">Setup</p>
                 <h2 class="editorial-title">Finish the small setup flow, then come back to installs and campaigns</h2>
-                <p class="editorial-copy">Profile, recovery, and update preferences live here so the rest of the account can stay calmer by default.</p>
+                <p class="editorial-copy">Choose your name, time zone and account recovery options.</p>
                 <div class="stacked-actions">
                     <button class="button-like button-like--primary" type="button" data-open-onboarding id="openSetupButton">@(showOnboarding ? "Complete setup" : "Open setup")</button>
                     <a class="button-like button-like--ghost" href="/account/billing">Open billing instead</a>
@@ -1243,8 +1214,7 @@
     <div class="onboarding-dialog__panel">
         <div class="onboarding-dialog__topline">
             <div>
-                <p class="eyebrow">Setup</p>
-                <h2 id="onboarding-title">Finish the account basics</h2>
+                <h2 id="onboarding-title">Your profile</h2>
             </div>
             <button class="button-like button-like--ghost" type="button" data-close-onboarding>Close</button>
         </div>
@@ -1371,7 +1341,7 @@
     ui.setText(nodes.setupCardTitle, "Open setup");
     ui.setText(nodes.setupCardCopy, "Open the setup sheet whenever you want to adjust profile, interests, or backup sign-in.");
     ui.setText(nodes.openSetupButton, "Open setup");
-    nodes.openSetupButton.dataset.defaultLabel = "Open setup";
+    if (nodes.openSetupButton) nodes.openSetupButton.dataset.defaultLabel = "Open setup";
   };
 
   nextButton.addEventListener("click", () => showStep(Math.min(step + 1, panels.length - 1)));

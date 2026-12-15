@@ -710,7 +710,10 @@ def test_karma_forge_surfaces_use_plain_review_language() -> None:
     karma_submitted = read("Chummer.Run.Api/Views/PublicLanding/KarmaForgeSubmitted.cshtml")
     combined = "\n".join((controller, karma_forge, karma_submitted))
 
-    assert "guided request path" in combined
+    assert 'id="karma-forge-intake"' in karma_forge
+    assert 'id="userWordsSummary"' in karma_forge
+    assert 'id="currentWorkaround"' in karma_forge
+    assert "What slowed you down?" in karma_forge
     assert "review route" in combined
     assert "id=\"review-next-steps\"" in karma_submitted
     assert "Request intake" in controller
@@ -718,7 +721,10 @@ def test_karma_forge_surfaces_use_plain_review_language() -> None:
     assert "KARMA FORGE request saved" in controller
     assert "The request is saved. Chummer can now show the likely review route and the next questions." in controller
     assert "Consent must be accepted before Chummer can save the request." in controller
-    assert "Your saved requests and next steps stay together." in karma_forge
+    assert 'id="recent-packets"' in karma_forge
+    assert 'id="research-interviews"' in karma_forge
+    assert 'name="FollowUpAllowed"' in karma_forge
+    assert 'name="ConsentAccepted"' in karma_forge
     assert "Your requests stay visible here with current status." in karma_forge
     assert "No saved requests are visible yet." in karma_forge
     assert "new PublicNavigationLink(\"Saved notes\", \"#saved-details\")" in karma_submitted
@@ -762,17 +768,14 @@ def test_public_intake_pages_clean_dynamic_route_and_stage_copy() -> None:
 
     for expected in (
         'ViewData["Title"] = UndetectableHumanizerCopyAdapter.Humanize(Model.Heading);',
-        "@SanitizePublicText(Model.Eyebrow)",
-        "@SanitizePublicText(Model.Heading)",
-        "@SanitizePublicText(choice.Badge)",
-        "@SanitizePublicText(choice.Title)",
-        "@SanitizePublicText(choice.Summary)",
-        "@SanitizePublicText(item)",
-        "@SanitizePublicText(choice.Label)",
-        "@SanitizePublicText(stage.Status.Replace",
+        "@SanitizePublicText(Model.SelectedTrack.Title)",
+        "@SanitizePublicText(question)",
+        "@SanitizePublicText(packet.SubmittedLabel)",
+        "@SanitizePublicText(packet.CandidateDecision)",
         "@SanitizePublicText(stage.ActionLabel)",
         "@SanitizePublicText(option.Label)",
-        "@SanitizePublicText(Model.SelectedTrack.Family)",
+        'href="@interviewStage.ActionHref"',
+        "interview.Scheme == Uri.UriSchemeHttps",
     ):
         assert expected in karma_forge
 
@@ -1961,9 +1964,8 @@ def test_home_page_cleans_primary_and_coverage_dynamic_copy() -> None:
     home = read("Chummer.Run.Api/Views/PublicLanding/Home.cshtml")
 
     for expected in (
-        "@PublicText(Model.PrimaryAction.Eyebrow)",
-        "@PublicText(Model.PrimaryAction.Title)",
-        "@PublicText(Model.PrimaryAction.Summary)",
+        "PublicText(Model.PrimaryAction.Title)",
+        "PublicText(Model.PrimaryAction.Summary)",
         "@PublicText(Model.PrimaryAction.Label)",
         "@PublicText(Model.FlagshipCoverage.Eyebrow)",
         "@PublicText(card.Label)",
@@ -1995,8 +1997,9 @@ def test_home_page_uses_account_language_for_return_surface_copy() -> None:
 
     for expected in (
         "Use the section links to move between installs, roster, and setup.",
-        "Home summary",
-        "The account cockpit answers this first",
+        "Recent changes and release details",
+        "Review your saved changes",
+        "var openSetupDialog = showSetupSection;",
         "Account flagship coverage",
         "Home can point to the next useful page",
         "Aftermath stays with this campaign.",
@@ -2018,7 +2021,9 @@ def test_home_page_uses_account_language_for_return_surface_copy() -> None:
     ):
         assert forbidden not in home
 
-    assert '<section class="home-cockpit-strip" aria-label="Home summary">' in home
+    assert '<nav class="hub-desk__links" aria-label="Quick links">' in home
+    assert 'id="openSetupButton"' in home
+    assert 'The account cockpit answers this first' not in home
     assert '<section class="editorial-block">' in home
 
 

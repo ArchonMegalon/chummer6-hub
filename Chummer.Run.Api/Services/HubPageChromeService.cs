@@ -8,6 +8,12 @@ namespace Chummer.Run.Api.Services;
 
 public sealed class HubPageChromeService
 {
+    public static IReadOnlyList<PublicNavigationLink> FeedbackLinks { get; } =
+    [
+        new("Ideas & voting", "/participate"),
+        new("Research interviews", "/participate/karma-forge#research-interviews")
+    ];
+
     private readonly PublicLandingService _landing;
     private readonly PublicNavigationService _navigation;
     private readonly PublicReleaseManifestService _releases;
@@ -145,9 +151,11 @@ public sealed class HubPageChromeService
         actions.AddRange(
         [
             new SiteChromeActionViewModel("Groups", "/groups", "secondary", normalizedCurrentPath.StartsWith("/groups", StringComparison.OrdinalIgnoreCase)),
-            new SiteChromeActionViewModel("Account", "/account", "secondary", normalizedCurrentPath.StartsWith("/account", StringComparison.OrdinalIgnoreCase)),
-            new SiteChromeActionViewModel("Sign out", "/logout", "primary")
+            new SiteChromeActionViewModel("Account", "/account", "secondary", normalizedCurrentPath.StartsWith("/account", StringComparison.OrdinalIgnoreCase))
         ]);
+        actions.AddRange(FeedbackLinks.Select(link => new SiteChromeActionViewModel(
+            link.Label, link.Href, "secondary", normalizedCurrentPath.Equals(link.Href, StringComparison.OrdinalIgnoreCase))));
+        actions.Add(new SiteChromeActionViewModel("Sign out", "/logout", "primary"));
 
         return new SiteChromeViewModel(
             Title: title,

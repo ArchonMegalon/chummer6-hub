@@ -2334,6 +2334,16 @@ public sealed class PublicLandingController : Controller
         bool loadedFromBoard = visiblePosts.Length > 0;
         string? boardShellHref = hostedBoardAvailable ? BuildParticipateBoardRouteHref(normalizedBoardPath) : null;
         string? embeddedBoardHref = hostedBoardAvailable ? BuildParticipateFrameHref(normalizedBoardPath) : null;
+        // A public board can run on its own origin without enabling the hosted API and asset proxies.
+        if (hostedBoardUpstream is null
+            && Uri.TryCreate(_configuration["CHUMMER_PRODUCTLIFT_EMBED_URL"], UriKind.Absolute, out var board)
+            && board.Scheme == Uri.UriSchemeHttps && board.IsDefaultPort && board.UserInfo.Length == 0
+            && board.Host.EndsWith(".productlift.dev", StringComparison.OrdinalIgnoreCase))
+        {
+            embeddedBoardHref = board.GetLeftPart(UriPartial.Authority) + "/";
+            boardShellHref = embeddedBoardHref;
+            hostedBoardAvailable = true;
+        }
         string? entryHref = subject is null
             ? BuildParticipateSignInHref("/participate")
             : "/account";
@@ -2376,7 +2386,7 @@ public sealed class PublicLandingController : Controller
             EntrySummary: entrySummary);
     }
 
-    private static SiteChromeViewModel BuildParticipateShellChrome(string currentPath, AuthenticatedHubSubject? subject)
+    private SiteChromeViewModel BuildParticipateShellChrome(string currentPath, AuthenticatedHubSubject? subject)
         => new(
             Title: "Participate",
             Description: "Participate",
@@ -2384,7 +2394,14 @@ public sealed class PublicLandingController : Controller
             PrimaryNavigation: Array.Empty<PublicNavigationLink>(),
             SecondaryNavigation: Array.Empty<PublicNavigationLink>(),
             UtilityNavigation: Array.Empty<PublicNavigationLink>(),
-            HeaderActions: Array.Empty<SiteChromeActionViewModel>(),
+            HeaderActions: subject is null
+                ? Array.Empty<SiteChromeActionViewModel>()
+                : _chrome.BuildAuthenticatedChrome(
+                    "Participate",
+                    "Participate",
+                    currentPath,
+                    string.IsNullOrWhiteSpace(subject.DisplayName) ? "Signed in" : subject.DisplayName,
+                    subject.Email).HeaderActions,
             PublicPrimaryCta: null,
             Authenticated: subject is not null,
             SignedInLabel: subject is null
