@@ -156,12 +156,13 @@ test('billing and participate stay first-party for guests and signed-in users', 
   await menu.locator('summary').click();
   for (const group of [menu, accountNav]) {
     await expect(group.getByRole('link', { name: 'Ideas & voting', exact: true })).toHaveAttribute('href', '/participate');
-    await expect(group.getByRole('link', { name: 'Research interviews', exact: true })).toHaveAttribute('href', '/participate/karma-forge#research-interviews');
+    await expect(group.getByRole('link', { name: 'Feature request', exact: true })).toHaveAttribute('href', '/participate/karma-forge#research-interviews');
   }
-  await menu.getByRole('link', { name: 'Research interviews' }).click();
-  const interviews = page.locator('#research-interviews');
-  await expect(interviews.getByRole('heading', { name: 'Research interviews' })).toBeVisible();
-  await expect(interviews.getByRole('link')).toHaveAttribute('href', /^(#karma-forge-intake$|https:\/\/)/);
+  await menu.getByRole('link', { name: 'Feature request' }).click();
+  const requestHeader = page.locator('#research-interviews');
+  await expect(requestHeader.getByRole('heading', { name: 'Feature request', level: 1, exact: true })).toBeVisible();
+  await expect(page.getByLabel('What should Chummer let you do?')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send request', exact: true })).toBeVisible();
   await expect(page.locator('input[name="FollowUpAllowed"]')).toBeVisible();
   await expect(page.locator('input[name="FollowUpAllowed"]')).not.toBeChecked();
   await expect(page.locator('input[name="ConsentAccepted"]')).toBeVisible();
@@ -176,7 +177,7 @@ test('billing and participate stay first-party for guests and signed-in users', 
   await expect(page.locator('body')).not.toContainText('Log in');
   await expect(page.locator('body')).not.toContainText('Sign up');
   await menu.locator('summary').click();
-  await expect(menu.getByRole('link', { name: 'Research interviews', exact: true })).toHaveAttribute('href', '/participate/karma-forge#research-interviews');
+  await expect(menu.getByRole('link', { name: 'Feature request', exact: true })).toHaveAttribute('href', '/participate/karma-forge#research-interviews');
   await expect(menu.getByRole('link', { name: 'Account', exact: true })).toHaveAttribute('href', '/account');
   const signedInParticipateSurface = 'first_party_hosted_board_frame';
   await page.close();

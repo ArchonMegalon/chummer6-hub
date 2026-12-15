@@ -11,26 +11,17 @@
 }
 
 <section class="hub-desk hub-research" aria-labelledby="research-title">
-    <header class="hub-desk__heading">
-        <h1 id="research-title">Share feedback</h1>
+    <header class="hub-desk__heading" id="research-interviews" tabindex="-1">
+        <h1 id="research-title">@ViewData["Title"]</h1>
         <a class="inline-link" href="/participate">Ideas &amp; voting</a>
     </header>
-    <section id="research-interviews" tabindex="-1">
-        <h2>Research interviews</h2>
-        @if (Uri.TryCreate(interviewStage?.ActionHref, UriKind.Absolute, out var interview)
-            && interview.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(interview.UserInfo))
-        {
-            <p>Tell us how you use Chummer at your table.</p>
-            <a class="button-like button-like--primary" href="@interviewStage.ActionHref" rel="noreferrer">Start interview on ICanpreneur</a>
-        }
-        else
-        {
-            <p>No interview is open right now. To volunteer, share a problem below and select “Chummer may follow up”.</p>
-            <a class="inline-link" href="#karma-forge-intake">Share your experience</a>
-        }
-    </section>
+    @if (Uri.TryCreate(interviewStage?.ActionHref, UriKind.Absolute, out var interview)
+        && interview.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(interview.UserInfo))
+    {
+        <p>Prefer a guided interview? <a class="inline-link" href="@interviewStage.ActionHref" rel="noreferrer">Start on ICanpreneur</a></p>
+    }
         <article class="hub-research__form" id="karma-forge-intake">
-            <h2>What slowed you down?</h2>
+            <h2>What would you like to change?</h2>
             @if (!string.IsNullOrWhiteSpace(Model.Form.SubmissionNotice))
             {
                 <p class="status-copy @(hasErrors ? "status-copy--error" : "status-copy--success")">@Model.Form.SubmissionNotice</p>
@@ -55,12 +46,12 @@
                     <input id="feedbackPrompt" name="FeedbackPrompt" maxlength="280" value="@Model.Form.DefaultFeedbackPrompt" placeholder="For example, tracking shared gear" />
                 </div>
                 <div class="field">
-                    <label for="userWordsSummary">What happened?</label>
-                    <textarea id="userWordsSummary" name="UserWordsSummary" rows="4" placeholder="Describe a moment from your last session." required>@Model.Form.DefaultUserWordsSummary</textarea>
+                    <label for="userWordsSummary">What should Chummer let you do?</label>
+                    <textarea id="userWordsSummary" name="UserWordsSummary" rows="4" placeholder="For example, let our group track gear in a shared stash." required>@Model.Form.DefaultUserWordsSummary</textarea>
                 </div>
                 <div class="field">
-                    <label for="currentWorkaround">What did you do instead?</label>
-                    <textarea id="currentWorkaround" name="CurrentWorkaround" rows="4" placeholder="How are you handling this today?" required>@Model.Form.DefaultCurrentWorkaround</textarea>
+                    <label for="currentWorkaround">How do you handle this today?</label>
+                    <textarea id="currentWorkaround" name="CurrentWorkaround" rows="4" placeholder="For example, we keep a separate spreadsheet." required>@Model.Form.DefaultCurrentWorkaround</textarea>
                 </div>
                 <div class="hub-research__fields">
                 <div class="field">
