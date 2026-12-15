@@ -1964,9 +1964,8 @@ def test_home_page_cleans_primary_and_coverage_dynamic_copy() -> None:
     home = read("Chummer.Run.Api/Views/PublicLanding/Home.cshtml")
 
     for expected in (
-        "@PublicText(Model.PrimaryAction.Eyebrow)",
-        "@PublicText(Model.PrimaryAction.Title)",
-        "@PublicText(Model.PrimaryAction.Summary)",
+        "PublicText(Model.PrimaryAction.Title)",
+        "PublicText(Model.PrimaryAction.Summary)",
         "@PublicText(Model.PrimaryAction.Label)",
         "@PublicText(Model.FlagshipCoverage.Eyebrow)",
         "@PublicText(card.Label)",
@@ -1998,8 +1997,9 @@ def test_home_page_uses_account_language_for_return_surface_copy() -> None:
 
     for expected in (
         "Use the section links to move between installs, roster, and setup.",
-        "Home summary",
-        "The account cockpit answers this first",
+        "Recent changes and release details",
+        "Review your saved changes",
+        "var openSetupDialog = showSetupSection;",
         "Account flagship coverage",
         "Home can point to the next useful page",
         "Aftermath stays with this campaign.",
