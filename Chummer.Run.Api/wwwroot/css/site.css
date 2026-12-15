@@ -9816,6 +9816,21 @@ body {
   transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
 }
 
+.surface-downloads .downloads-choice-card .downloads-version {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .surface-downloads .downloads-choice-card,
+  .surface-downloads .downloads-choice-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .surface-downloads .downloads-choice-card .button-like {
+    white-space: normal;
+    text-align: center;
+  }
+}
+
 .downloads-choice-card:hover,
 .downloads-choice-card:focus-within {
   border-color: color-mix(in srgb, var(--minimal-accent) 34%, var(--minimal-line));
@@ -11880,13 +11895,13 @@ body {
 .route-landing .minimal-hero__visual--preview { max-width: none; }
 .route-landing .minimal-hero__preview-image { width: 100%; height: auto; object-fit: contain; }
 .route-landing .minimal-hero__copy { gap: .5rem; }
-.route-landing .hub-release-notice {
+.hub-release-notice {
   margin: .25rem 0;
   color: var(--minimal-muted);
   font-size: .92rem;
   line-height: 1.5;
 }
-.route-landing .hub-release-notice strong { color: var(--minimal-accent, #dfc27a); }
+.hub-release-notice strong { color: var(--minimal-accent, #dfc27a); }
 .route-landing .minimal-hero h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); }
 .route-landing .minimal-hero__lead { font-size: 1rem; }
 @media (min-width: 760px) {
