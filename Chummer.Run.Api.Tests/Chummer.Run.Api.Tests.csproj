@@ -157,4 +157,9 @@
     <Compile Include="ReleaseAuthorityEndpointContractTests.cs" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(RunPublicLandingRouteTests)' == 'true'">
+    <Compile Include="..\Chummer.Tests\PublicLandingDownloadDispatchTests.cs" Link="PublicLandingDownloadDispatchTests.cs" />
+    <Compile Include="..\Chummer.Tests\PublicLandingReleaseTrustViewTests.cs" Link="PublicLandingReleaseTrustViewTests.cs" />
+    <Compile Include="..\Chummer.Tests\TrustPageFlagshipViewTests.cs" Link="TrustPageFlagshipViewTests.cs" />
+  </ItemGroup>
 </Project>

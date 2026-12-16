@@ -27,6 +27,17 @@ TEST_TRX_FILES = (
     "package-plane.trx",
     "build-ghost-tough-tongue-package-plane.trx",
     "postgres-package-plane.trx",
+    "public-landing.trx",
+)
+PUBLIC_LANDING_TESTS = (
+    "PublicLandingDownloadDispatchTests.KarmaForgePageIncludesPublicSafeDiscoveryCapability",
+    "PublicLandingDownloadDispatchTests.KarmaForgeSubmittedPageIncludesPublicSafeDiscoveryCapabilitySourceRef",
+    "PublicLandingDownloadDispatchTests.KarmaForgeDiscoveryPacketDispatchPersistsSharedArtifactReceipt",
+    "PublicLandingDownloadDispatchTests.KarmaForgeReceiptJsonReturnsDiscoveryAndSharedArtifactContract",
+    "PublicLandingReleaseTrustViewTests.KarmaForgeControllerAndServicesWireThePublicIntakeAndReceiptRoutes",
+    "PublicLandingReleaseTrustViewTests.ContactPageOffersEmailAndDiscord",
+    "TrustPageFlagshipViewTests.TrustPageBranchesIntoRouteSpecificHelpContactAndPolicySystems",
+    "TrustPageFlagshipViewTests.ContactPageOffersPrivateEmailAndCommunityDiscord",
 )
 HUB_REPOSITORY = "https://github.com/ArchonMegalon/chummer6-hub.git"
 CONTRACT_PROJECTS = (
@@ -695,6 +706,23 @@ def verify(
             cwd=consumer,
             env=env,
         )
+        # Run the legacy route and view cases against the same locked API graph.
+        _run(
+            (
+                dotnet, "test", str(test_project), "--configuration", "Release",
+                "--framework", "net10.0", "--no-restore", "--nologo", "-m:1",
+                "-p:RunPublicLandingRouteTests=true",
+                "--filter", "|".join(f"FullyQualifiedName=Chummer.Tests.{name}" for name in PUBLIC_LANDING_TESTS),
+                "--logger", "trx;LogFileName=public-landing.trx", "--results-directory", str(results),
+                *common,
+            ),
+            cwd=consumer,
+            env=env,
+        )
+        landing_counts = _trx_counts(results / "public-landing.trx")
+        _require_passing_tests(landing_counts, "public landing route and view tests")
+        if landing_counts["total"] != len(PUBLIC_LANDING_TESTS):
+            raise VerificationError("incomplete public landing route and view selection")
         postgres_test_counts = _run_postgres_tests(
             consumer, results, nuget_config, package_root, dotnet, common, env
         )
@@ -771,11 +799,13 @@ def verify(
             "api_build": "pass",
             "api_tests": test_counts,
             "build_ghost_tough_tongue_tests": build_ghost_test_counts,
+            "public_landing_tests": landing_counts,
             "postgres_tests": postgres_test_counts,
             "test_evidence": _test_evidence(results, {
                 "package-plane.trx": test_counts,
                 "build-ghost-tough-tongue-package-plane.trx": build_ghost_test_counts,
                 "postgres-package-plane.trx": postgres_test_counts,
+                "public-landing.trx": landing_counts,
             }),
             "release_control_python_tests": {
                 "status": "pass",
@@ -786,7 +816,7 @@ def verify(
         _atomic_json(receipt_path.resolve(), payload)
     print(
         "hub-no-siblings-package-plane: ok "
-        f"({test_counts['passed'] + build_ghost_test_counts['passed'] + postgres_test_counts['passed']} tests)"
+        f"({test_counts['passed'] + build_ghost_test_counts['passed'] + landing_counts['passed'] + postgres_test_counts['passed']} tests)"
     )
     print(f"receipt: {receipt_path.resolve()}")
 
