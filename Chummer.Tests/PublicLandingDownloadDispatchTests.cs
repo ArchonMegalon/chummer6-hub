@@ -4097,7 +4097,7 @@ public sealed class PublicLandingDownloadDispatchTests
         Assert.DoesNotContain("redirect", packet, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("discovery_packet", fixture.Controller.Response.Headers["X-Horizon-Artifact-Kind"].ToString());
         Assert.Equal("/participate/karma-forge/discovery", fixture.Controller.Response.Headers["X-Horizon-Artifact-Destination"].ToString());
-        HorizonArtifactRequestReceipt receipt = Assert.Single(fixture.ArtifactRequestReceipts.ListRecent("karma-forge", fixture.DispatchUserId, limit: 10));
+        HorizonArtifactRequestReceipt receipt = Assert.Single(fixture.ArtifactRequests.ListRecentReceipts("karma-forge", fixture.DispatchUserId, limit: 10));
         Assert.Equal("accepted", receipt.Status);
         Assert.Equal("karma-forge-discovery", receipt.CapabilityId);
         Assert.Equal("discovery_packet", receipt.ArtifactKind);
@@ -4897,7 +4897,7 @@ public sealed class PublicLandingDownloadDispatchTests
             HorizonArtifactQuotaService horizonArtifactQuota = new(new HorizonArtifactUsageStore(Configuration), horizonCapabilities, brilliantDirectoriesBilling);
             HorizonArtifactQuota = horizonArtifactQuota;
             ArtifactRequestReceipts = new HorizonArtifactRequestReceiptStore(Configuration);
-            HorizonArtifactRequestService artifactRequests = new(horizonCapabilities, horizonArtifactQuota, ArtifactRequestReceipts);
+            ArtifactRequests = new HorizonArtifactRequestService(horizonCapabilities, horizonArtifactQuota, ArtifactRequestReceipts);
             RunsiteTourQuotaService runsiteTourQuota = new(horizonArtifactQuota, horizonCapabilities);
             ParticipationOperatorNotificationService participationNotifications = new(
                 new HttpClient(new StaticJsonHandler("""{"target_ref":"delivery-test"}""")),
@@ -4996,7 +4996,7 @@ public sealed class PublicLandingDownloadDispatchTests
                 participateSnapshots: participateSnapshots,
                 webHostEnvironment: webHostEnvironment,
                 logger: NullLogger<PublicLandingController>.Instance,
-                artifactRequests: artifactRequests,
+                artifactRequests: ArtifactRequests,
                 artifactAccessTokens: artifactAccessTokens);
             Billing = brilliantDirectoriesBilling;
         }
@@ -5031,6 +5031,7 @@ public sealed class PublicLandingDownloadDispatchTests
 
         public PublicLandingController Controller { get; }
         public BrilliantDirectoriesBillingService Billing { get; }
+        public HorizonArtifactRequestService ArtifactRequests { get; }
         public HorizonArtifactRequestReceiptStore ArtifactRequestReceipts { get; }
 
         private sealed class TestWebHostEnvironment : IWebHostEnvironment

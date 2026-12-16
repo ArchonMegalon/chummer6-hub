@@ -66,6 +66,7 @@
     <Compile Include="HubApiRequestGuardrailMiddleware.cs" />
     <Compile Include="HubApiRuntimeGuardrailExtensions.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="Services\ContactFormTickets.cs" />
     <Compile Include="Services\IPublicPlaySessionAccessPolicy.cs" />
     <Compile Include="Services\PublicCanonicalOriginPolicy.cs" />
     <Compile Include="Services\PublicPlayPrivateRouteDelegator.cs" />

@@ -168,6 +168,18 @@ jobs:
             --core-bundle "${core_bundle}" \
             --receipt "${RUNNER_TEMP}/HUB_NO_SIBLINGS_PACKAGE_PLANE.generated.json" \
             --test-results-directory "${RUNNER_TEMP}/hub-package-plane-tests-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+      - name: Test the browser and proxy API subset
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pytest -q tests/test_browser_surface_proxy_timeout_project_selection.py
+          dotnet test Chummer.Tests/Chummer.Tests.csproj -c Release \
+            -p:RunBrowserSurfaceProxyTimeoutTestsOnly=true \
+            -p:RunBrowserSurfaceProxyTimeoutApiOnly=true \
+            -p:NuGetLockFilePath=obj/browser-proxy.packages.lock.json \
+            --artifacts-path "${RUNNER_TEMP}/browser-proxy" \
+            --logger "trx;LogFileName=browser-proxy.trx" \
+            --results-directory "${RUNNER_TEMP}/hub-package-plane-tests-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Retain original C# test runner evidence including PostgreSQL failures
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

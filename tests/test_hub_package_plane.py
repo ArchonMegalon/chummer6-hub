@@ -684,7 +684,7 @@ def test_original_test_results_cli_keeps_existing_callers_compatible(
 
 
 @pytest.mark.parametrize("mutation", [None, "missing", "unknown", "symlink", "changed_counts", "failed", "skipped"])
-def test_original_trx_evidence_binds_exact_three_raw_files(
+def test_original_trx_evidence_binds_exact_four_raw_files(
     tmp_path: Path, mutation: str | None,
 ) -> None:
     verifier = load_verifier_module()
