@@ -224,7 +224,7 @@ public sealed class KarmaForgeDiscoveryService
                 mime_type = "application/json",
                 source_ref = "karma-forge:public-intake",
                 destination_route = destinationRoute,
-                intake_route = "/participate/karma-forge",
+                intake_route = "/feature-request",
                 status = "ready",
                 canonical_lane = CanonicalLane,
                 entry_lane = EntryLane,

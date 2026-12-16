@@ -74,9 +74,12 @@ public sealed class ParticipationOperatorNotificationService
     public ParticipationIntentResolution? ResolveIntent(string? nextPath)
     {
         string normalized = HubBrowserAuthService.SanitizeNextPath(nextPath, "/home");
-        if (normalized.StartsWith("/participate/karma-forge", StringComparison.OrdinalIgnoreCase))
+        if (normalized.StartsWith("/participate/karma-forge", StringComparison.OrdinalIgnoreCase)
+            || normalized.Equals("/feature-request", StringComparison.OrdinalIgnoreCase)
+            || normalized.StartsWith("/feature-request?", StringComparison.OrdinalIgnoreCase)
+            || normalized.StartsWith("/feature-request/", StringComparison.OrdinalIgnoreCase))
         {
-            return new ParticipationIntentResolution("karma_forge", "/participate/karma-forge");
+            return new ParticipationIntentResolution("karma_forge", "/feature-request");
         }
 
         if (normalized.StartsWith("/participate", StringComparison.OrdinalIgnoreCase)

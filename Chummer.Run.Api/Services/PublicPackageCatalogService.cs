@@ -389,8 +389,8 @@ public sealed class PublicPackageCatalogService
                     "Rollback, portability, and user-visible scope remain explicit even when the package starts as a community suggestion."
                 ],
                 "KARMA FORGE and campaign continuity docs already point to the need for reviewed package limits.",
-                "Open KARMA FORGE",
-                "/participate/karma-forge",
+                "Feature request",
+                "/feature-request",
                 "Account package tracking keeps the follow and approval history visible next to support and campaign work.",
                 "Review should treat this as discovery first, not a fast-publish path."),
             new(

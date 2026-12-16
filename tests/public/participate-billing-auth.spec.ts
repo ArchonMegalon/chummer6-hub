@@ -4,6 +4,20 @@ import { writeJsonArtifact } from './ux-artifacts';
 const baseUrl = process.env.BASE_URL?.trim() || 'https://chummer.run';
 const identityToken = process.env.CHUMMER_E2E_IDENTITY_TOKEN?.trim() || '';
 
+test('feature request links retain the selected track and old receipts', async ({ request }) => {
+  for (const [from, to] of [
+    ['/participate/karma-forge?track=ideas', '/feature-request?track=ideas'],
+    ['/participate/karma-forge/submitted/sample-submission-id', '/feature-request/submitted/sample-submission-id']
+  ]) {
+    const response = await request.get(new URL(from, baseUrl).href, { maxRedirects: 0 });
+    expect(response.status()).toBe(302);
+    expect(response.headers().location).toBe(to);
+  }
+  const form = await request.get(new URL('/feature-request', baseUrl).href);
+  expect(form.status()).toBe(200);
+  expect(await form.text()).toContain('action="/feature-request"');
+});
+
 function containsSupportedBookLimitCopy(text: string) {
   return text.includes('1 book/month on Free. 2/month on Supporter.')
     || text.includes('Same app. 1 book each month on Free. 2 on Supporter.');
@@ -156,9 +170,11 @@ test('billing and participate stay first-party for guests and signed-in users', 
   await menu.locator('summary').click();
   for (const group of [menu, accountNav]) {
     await expect(group.getByRole('link', { name: 'Ideas & voting', exact: true })).toHaveAttribute('href', '/participate');
-    await expect(group.getByRole('link', { name: 'Feature request', exact: true })).toHaveAttribute('href', '/participate/karma-forge#research-interviews');
+    await expect(group.getByRole('link', { name: 'Feature request', exact: true })).toHaveAttribute('href', '/feature-request');
   }
   await menu.getByRole('link', { name: 'Feature request' }).click();
+  await expect(page).toHaveURL(new URL('/feature-request', baseUrl).href);
+  await expect(page.locator('form:has(input[name="ConsentAccepted"])')).toHaveAttribute('action', '/feature-request');
   const requestHeader = page.locator('#research-interviews');
   await expect(requestHeader.getByRole('heading', { name: 'Feature request', level: 1, exact: true })).toBeVisible();
   await expect(page.getByLabel('What should Chummer let you do?')).toBeVisible();
@@ -177,7 +193,7 @@ test('billing and participate stay first-party for guests and signed-in users', 
   await expect(page.locator('body')).not.toContainText('Log in');
   await expect(page.locator('body')).not.toContainText('Sign up');
   await menu.locator('summary').click();
-  await expect(menu.getByRole('link', { name: 'Feature request', exact: true })).toHaveAttribute('href', '/participate/karma-forge#research-interviews');
+  await expect(menu.getByRole('link', { name: 'Feature request', exact: true })).toHaveAttribute('href', '/feature-request');
   await expect(menu.getByRole('link', { name: 'Account', exact: true })).toHaveAttribute('href', '/account');
   const signedInParticipateSurface = 'first_party_hosted_board_frame';
   await page.close();

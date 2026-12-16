@@ -21,7 +21,7 @@ public sealed class PublicRouteWarmupService : IHostedService
         "/terms",
         "/contact",
         "/participate",
-        "/participate/karma-forge",
+        "/feature-request",
         "/ready",
         "/play/continuity",
         "/rules",

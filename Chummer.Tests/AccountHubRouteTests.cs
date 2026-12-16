@@ -273,7 +273,7 @@ public sealed class AccountHubRouteTests
         Assert.Equal("/account/roster", model.Cards[0].PrimaryHref);
         Assert.Equal("Installs", model.Cards[1].Title);
         Assert.Single(model.Chrome.HeaderActions, action => action.Label == "Ideas & voting" && action.Href == "/participate");
-        Assert.Single(model.Chrome.HeaderActions, action => action.Label == "Feature request" && action.Href == "/participate/karma-forge#research-interviews");
+        Assert.Single(model.Chrome.HeaderActions, action => action.Label == "Feature request" && action.Href == "/feature-request");
         Assert.Equal("Help", model.Cards[2].Title);
         Assert.Equal("Membership", model.Cards[3].Title);
         Assert.Equal("Become supporter", model.Cards[3].PrimaryLabel);

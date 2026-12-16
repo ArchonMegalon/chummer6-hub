@@ -4521,7 +4521,7 @@
                             <h3>KARMA FORGE</h3>
                             <p>@participationKarmaSubmissions.Length recent submission@(participationKarmaSubmissions.Length == 1 ? string.Empty : "s"). Requests stay separate from support and only move when someone picks them up.</p>
                         </div>
-                        <a class="editorial-strip__action" href="/participate/karma-forge">Open KARMA FORGE</a>
+                        <a class="editorial-strip__action" href="/feature-request">Feature request</a>
                     </article>
                     <article class="compact-rail__item">
                         <div class="compact-rail__copy">
@@ -4561,7 +4561,7 @@
                                     <p>@submission.QueueSummary</p>
                                     <p><strong>@submission.Packet.Title</strong> · @submission.SubmittedAtUtc.ToString("yyyy-MM-dd HH:mm 'UTC'", System.Globalization.CultureInfo.InvariantCulture)</p>
                                 </div>
-                                <a class="editorial-strip__action" href="/participate/karma-forge/submitted/@submission.SubmissionId">Open submission</a>
+                                <a class="editorial-strip__action" href="/feature-request/submitted/@submission.SubmissionId">Open submission</a>
                             </article>
                         }
                         @foreach (var receipt in participationReceipts)
