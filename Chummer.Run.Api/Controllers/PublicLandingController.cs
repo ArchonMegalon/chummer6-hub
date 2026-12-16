@@ -6162,14 +6162,20 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     [HttpGet("/karma-forge")]
-    public IActionResult KarmaForgeAliasPage()
-        => Redirect("/participate/karma-forge");
+    public IActionResult KarmaForgeAliasPage([FromQuery] string? track = null)
+        => LegacyFeatureRequest(track);
 
     [HttpGet("/roadmap/karma-forge")]
-    public IActionResult KarmaForgeRoadmapAlias()
-        => Redirect("/participate/karma-forge");
+    public IActionResult KarmaForgeRoadmapAlias([FromQuery] string? track = null)
+        => LegacyFeatureRequest(track);
 
     [HttpGet("/participate/karma-forge")]
+    public IActionResult LegacyFeatureRequest([FromQuery] string? track)
+        => Redirect(string.IsNullOrWhiteSpace(track)
+            ? "/feature-request"
+            : "/feature-request" + QueryString.Create("track", track));
+
+    [HttpGet("/feature-request")]
     [Produces("text/html")]
     public async Task<IActionResult> KarmaForgePage([FromQuery] string? track, CancellationToken cancellationToken)
     {
@@ -6199,9 +6205,9 @@ document.addEventListener('DOMContentLoaded', function () {
             Status = "shipped_mvp",
             PublicBoard = new
             {
-                IntakeHref = "/participate/karma-forge",
+                IntakeHref = "/feature-request",
                 DiscoveryDispatchHref = "/participate/karma-forge/discovery",
-                SubmittedReceiptHrefTemplate = "/participate/karma-forge/submitted/{submissionId}",
+                SubmittedReceiptHrefTemplate = "/feature-request/submitted/{submissionId}",
                 Summary = "KARMA FORGE keeps house-rule demand intake first-party and routes discovery packets through shared Chummer-owned artifact receipts."
             },
             SharedArtifacts = BuildSharedArtifactSurfaceRoutes(surface),
@@ -6217,14 +6223,16 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    // Forms opened before the rename must reach the same validation and save exactly once.
     [HttpPost("/participate/karma-forge")]
+    [HttpPost("/feature-request")]
     [RequestSizeLimit(MaxRequestBodyBytes)]
     [ValidateAntiForgeryToken]
     [Produces("text/html")]
     public async Task<IActionResult> SubmitKarmaForgePage([FromForm] KarmaForgeSubmissionRequest request, CancellationToken cancellationToken)
     {
         request ??= new KarmaForgeSubmissionRequest();
-        AuthenticatedHubSubject? subject = await TryGetOptionalPublicSurfaceSubjectAsync("/participate/karma-forge", cancellationToken);
+        AuthenticatedHubSubject? subject = await TryGetOptionalPublicSurfaceSubjectAsync("/feature-request", cancellationToken);
         IReadOnlyList<string> validationErrors = ValidateKarmaForgeSubmission(request, subject is not null);
         if (validationErrors.Count > 0)
         {
@@ -6246,15 +6254,19 @@ document.addEventListener('DOMContentLoaded', function () {
                 signedInUser,
                 subject.Email,
                 intentKind: "karma_forge",
-                entryRoute: "/participate/karma-forge",
+                entryRoute: "/feature-request",
                 authProviderFamily,
                 cancellationToken);
         }
 
-        return Redirect($"/participate/karma-forge/submitted/{Uri.EscapeDataString(submission.SubmissionId)}");
+        return Redirect($"/feature-request/submitted/{Uri.EscapeDataString(submission.SubmissionId)}");
     }
 
     [HttpGet("/participate/karma-forge/submitted/{submissionId}")]
+    public IActionResult LegacyFeatureRequestReceipt([FromRoute] string submissionId)
+        => Redirect($"/feature-request/submitted/{Uri.EscapeDataString(submissionId)}");
+
+    [HttpGet("/feature-request/submitted/{submissionId}")]
     [Produces("text/html")]
     public async Task<IActionResult> KarmaForgeSubmittedPage([FromRoute] string submissionId, CancellationToken cancellationToken)
     {
@@ -8587,7 +8599,7 @@ document.addEventListener('DOMContentLoaded', function () {
             .ToArray();
         TrustPageActionViewModel primaryAction = new("Open downloads", "/downloads", "primary");
         TrustPageActionViewModel? secondaryAction = operatorScope
-            ? new TrustPageActionViewModel("Open KARMA FORGE", "/participate/karma-forge", "secondary")
+            ? new TrustPageActionViewModel("Feature request", "/feature-request", "secondary")
             : authenticated
                 ? new TrustPageActionViewModel("Open mobile", "/mobile", "secondary")
                 : new TrustPageActionViewModel("Create account for tracked packages", "/signup?next=%2Faccount%2Fpackages", "secondary");
@@ -13483,14 +13495,14 @@ Boundary:
         AuthenticatedHubSubject? subject = null)
     {
         request ??= new KarmaForgeSubmissionRequest();
-        subject ??= await TryGetOptionalPublicSurfaceSubjectAsync("/participate/karma-forge", cancellationToken);
+        subject ??= await TryGetOptionalPublicSurfaceSubjectAsync("/feature-request", cancellationToken);
         HorizonArtifactSurfaceDefinition surface = _horizonCapabilities.GetSurface("karma-forge", "discovery_packet");
 
         var manifest = _releaseSelection.ApplyAccessPolicy(_releases.LoadManifest());
         var chrome = await BuildPublicOrAuthenticatedChromeAsync(
             "Feature request",
             "Suggest a change to Chummer for your game.",
-            "/participate/karma-forge",
+            "/feature-request",
             cancellationToken);
         var releaseExperience = _releaseSelection.BuildExperience(manifest, Request.Headers.UserAgent.ToString(), chrome.Authenticated);
         KarmaForgeTrackDefinition selectedTrack = _karmaForge.ResolveTrack(request.TrackKey);
@@ -13510,7 +13522,7 @@ Boundary:
             ExternalStages: _karmaForge.GetExternalStageProjections(),
             JourneyProofEventRefs: _karmaForge.GetJourneyProofEventRefs(),
             Form: new KarmaForgeIntakeFormViewModel(
-                ActionHref: "/participate/karma-forge",
+                ActionHref: "/feature-request",
                 Authenticated: chrome.Authenticated,
                 SubmissionNotice: submissionNotice,
                 ValidationErrors: validationErrors,
@@ -13743,15 +13755,14 @@ Boundary:
         var chrome = await BuildPublicOrAuthenticatedChromeAsync(
             "KARMA FORGE request saved",
             "The saved request, review path, and next questions for one KARMA FORGE submission.",
-            $"/participate/karma-forge/submitted/{submission.SubmissionId}",
+            $"/feature-request/submitted/{submission.SubmissionId}",
             cancellationToken);
         var releaseExperience = _releaseSelection.BuildExperience(manifest, Request.Headers.UserAgent.ToString(), chrome.Authenticated);
         JsonSerializerOptions jsonOptions = new() { WriteIndented = true };
 
         List<TrustPageActionViewModel> actions =
         [
-            new("Open KARMA FORGE", "/participate/karma-forge", "primary"),
-            new("Read the maintenance note", "/roadmap/karma-forge", "secondary"),
+            new("New feature request", "/feature-request", "primary"),
             new("Open contact", "/contact", "ghost")
         ];
 

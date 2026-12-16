@@ -332,7 +332,7 @@ public sealed class PublicSignalToCanonPacketService
             PacketId: StableId("signal-metasurvey", manifest.Version),
             SurfaceId: "metasurvey_signal",
             Route: "/participate",
-            DestinationRoute: "/participate/karma-forge",
+            DestinationRoute: "/feature-request",
             SourceKind: "survey_validation_signal",
             SourceClassification: "quant_validation",
             Audience: "followup_participants",

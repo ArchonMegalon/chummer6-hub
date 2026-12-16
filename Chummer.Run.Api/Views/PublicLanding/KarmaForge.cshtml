@@ -194,7 +194,7 @@
                     @foreach (var packet in Model.RecentSubmissions)
                     {
                         <div class="settings-summary-row">
-                            <span><a class="inline-link" href="/participate/karma-forge/submitted/@packet.SubmissionId">@SanitizePublicText(packet.Title)</a></span>
+                            <span><a class="inline-link" href="/feature-request/submitted/@packet.SubmissionId">@SanitizePublicText(packet.Title)</a></span>
                             <strong>@SanitizePublicText(packet.SubmittedLabel) · @SanitizePublicText(packet.CandidateDecision) · @SanitizePublicText(packet.QueueStatus)</strong>
                         </div>
                     }

@@ -3227,12 +3227,21 @@ public sealed class PublicLandingDownloadDispatchTests
         {
             HttpContext = new DefaultHttpContext()
         };
-        fixture.Controller.ControllerContext.HttpContext.Request.Path = "/participate/karma-forge";
+        fixture.Controller.ControllerContext.HttpContext.Request.Path = "/feature-request";
 
+        Assert.Equal("/feature-request", Assert.IsType<RedirectResult>(fixture.Controller.LegacyFeatureRequest(null)).Url);
+        Assert.Equal("/feature-request?track=ideas", Assert.IsType<RedirectResult>(
+            fixture.Controller.KarmaForgeAliasPage("ideas")).Url);
+        Assert.Equal("/feature-request", Assert.IsType<RedirectResult>(fixture.Controller.KarmaForgeRoadmapAlias()).Url);
+        Assert.Equal("/feature-request?track=ideas%26next%3Dother", Assert.IsType<RedirectResult>(
+            fixture.Controller.LegacyFeatureRequest("ideas&next=other")).Url);
+        Assert.Equal("/feature-request/submitted/sample-submission-id", Assert.IsType<RedirectResult>(
+            fixture.Controller.LegacyFeatureRequestReceipt("sample-submission-id")).Url);
         IActionResult result = await fixture.Controller.KarmaForgePage(track: null, CancellationToken.None);
 
         ViewResult view = Assert.IsType<ViewResult>(result);
         KarmaForgeIntakePageViewModel model = Assert.IsType<KarmaForgeIntakePageViewModel>(view.Model);
+        Assert.Equal("/feature-request", model.Form.ActionHref);
         Assert.Equal("karma-forge", model.DiscoveryCapability.HorizonId);
         Assert.Equal("karma-forge-discovery", model.DiscoveryCapability.CapabilityId);
         Assert.Equal("discovery_packet", model.DiscoveryCapability.ArtifactKind);
@@ -3261,7 +3270,7 @@ public sealed class PublicLandingDownloadDispatchTests
         {
             HttpContext = new DefaultHttpContext()
         };
-        fixture.Controller.ControllerContext.HttpContext.Request.Path = "/participate/karma-forge/submitted/sample-submission-id";
+        fixture.Controller.ControllerContext.HttpContext.Request.Path = "/feature-request/submitted/sample-submission-id";
 
         IActionResult result = await fixture.Controller.KarmaForgeSubmittedPage("sample-submission-id", CancellationToken.None);
 
@@ -4080,7 +4089,7 @@ public sealed class PublicLandingDownloadDispatchTests
         Assert.Equal("discovery_packet", payload.RootElement.GetProperty("artifact_kind").GetString());
         Assert.Equal("application/json", payload.RootElement.GetProperty("mime_type").GetString());
         Assert.Equal("/participate/karma-forge/discovery", payload.RootElement.GetProperty("destination_route").GetString());
-        Assert.Equal("/participate/karma-forge", payload.RootElement.GetProperty("intake_route").GetString());
+        Assert.Equal("/feature-request", payload.RootElement.GetProperty("intake_route").GetString());
         Assert.False(payload.RootElement.GetProperty("boundaries").GetProperty("contains_personal_data").GetBoolean());
         Assert.False(payload.RootElement.GetProperty("boundaries").GetProperty("provider_urls_included").GetBoolean());
         string packet = Encoding.UTF8.GetString(file.FileContents);
@@ -4344,7 +4353,7 @@ public sealed class PublicLandingDownloadDispatchTests
         using JsonDocument payload = JsonSerializer.SerializeToDocument(ok.Value);
         Assert.Equal("karma-forge", payload.RootElement.GetProperty("Horizon").GetString());
         Assert.Equal("shipped_mvp", payload.RootElement.GetProperty("Status").GetString());
-        Assert.Equal("/participate/karma-forge", payload.RootElement.GetProperty("PublicBoard").GetProperty("IntakeHref").GetString());
+        Assert.Equal("/feature-request", payload.RootElement.GetProperty("PublicBoard").GetProperty("IntakeHref").GetString());
         Assert.Equal("/participate/karma-forge/discovery", payload.RootElement.GetProperty("PublicBoard").GetProperty("DiscoveryDispatchHref").GetString());
         JsonElement sharedArtifacts = payload.RootElement.GetProperty("SharedArtifacts");
         Assert.Equal("/api/v1/public/horizons/capabilities", sharedArtifacts.GetProperty("PublicCapabilityCatalogHref").GetString());

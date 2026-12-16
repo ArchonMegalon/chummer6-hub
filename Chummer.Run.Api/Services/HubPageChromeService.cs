@@ -11,7 +11,7 @@ public sealed class HubPageChromeService
     public static IReadOnlyList<PublicNavigationLink> FeedbackLinks { get; } =
     [
         new("Ideas & voting", "/participate"),
-        new("Feature request", "/participate/karma-forge#research-interviews")
+        new("Feature request", "/feature-request")
     ];
 
     private readonly PublicLandingService _landing;
