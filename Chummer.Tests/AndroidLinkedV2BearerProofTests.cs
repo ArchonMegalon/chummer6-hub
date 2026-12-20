@@ -20,6 +20,36 @@ namespace Chummer.Tests;
 
 public sealed class AndroidLinkedV2BearerProofTests
 {
+    [Theory]
+    [InlineData("AT", "de")]
+    [InlineData("CH", "de fr it")]
+    [InlineData("CA", "en fr")]
+    [InlineData("XX", null)]
+    [InlineData("T1", null)]
+    [InlineData("AT,CA", null)]
+    [InlineData(null, null)]
+    public void Linked_starter_hint_emits_only_language_choices(string? country, string? expected)
+    {
+        var request = new HeaderDictionary
+        {
+            ["X-Forwarded-For"] = "192.0.2.1",
+            ["Chummer-Starter-Languages"] = "untrusted"
+        };
+        if (country is not null) request["CF-IPCountry"] = country;
+        var response = new HeaderDictionary();
+        AndroidLinkedV2RequestProofMiddleware.AddStarterLanguages(request, response);
+        if (expected is null) Assert.Empty(response);
+        else
+        {
+            Assert.Single(response);
+            Assert.Equal(expected, response["Chummer-Starter-Languages"].ToString());
+        }
+        request["CF-IPCountry"] = new[] { "AT", "DE" };
+        response.Clear();
+        AndroidLinkedV2RequestProofMiddleware.AddStarterLanguages(request, response);
+        Assert.Empty(response);
+    }
+
     private static readonly JsonSerializerOptions ContinuationWebJson = new(JsonSerializerDefaults.Web);
 
     [Theory]

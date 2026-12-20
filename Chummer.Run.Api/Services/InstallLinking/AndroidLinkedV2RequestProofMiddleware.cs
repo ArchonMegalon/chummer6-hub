@@ -520,6 +520,9 @@ public sealed class AndroidLinkedV2RequestProofMiddleware(
                     operationSha256 ?? string.Empty,
                     proofPublicKey));
             RemoveCredentialHeaders(context.Request.Headers);
+            // The edge hint is advisory only. Keep the IP and country out of response bodies,
+            // account state, logs and completion requests.
+            AddStarterLanguages(context.Request.Headers, context.Response.Headers);
             stage = "endpoint";
             endpointStarted = Stopwatch.GetTimestamp();
             await next(context);
@@ -749,6 +752,38 @@ public sealed class AndroidLinkedV2RequestProofMiddleware(
         => path.StartsWithSegments(LinkedPathPrefix, StringComparison.OrdinalIgnoreCase)
             ? "android-linked-v2"
             : "install-linking-v2";
+
+    internal static void AddStarterLanguages(IHeaderDictionary request, IHeaderDictionary response)
+    {
+        // Never consult client-supplied forwarding chains or an external geolocation service.
+        // Only our fixed language sets may reach the picker, even on a direct connection.
+        if (!request.TryGetValue("CF-IPCountry", out var codes) || codes.Count != 1
+            || codes[0] is not { Length: 2 } country) return;
+        var languages = country switch
+        {
+            "AT" or "DE" or "LI" => "de",
+            "CH" => "de fr it",
+            "BE" => "nl fr de",
+            "LU" => "lb de fr",
+            "CA" => "en fr",
+            "US" => "en es",
+            "GB" or "IE" or "AU" or "NZ" or "NG" => "en",
+            "ES" or "MX" or "AR" or "CL" or "CO" or "PE" or "VE" or "BO" or "CR" or "CU"
+                or "DO" or "EC" or "GT" or "HN" or "NI" or "PA" or "PY" or "SV" or "UY" or "PR" => "es",
+            "FR" or "MC" => "fr",
+            "IT" or "SM" or "VA" => "it",
+            "BR" or "PT" or "AO" or "MZ" => "pt",
+            "PL" => "pl", "DK" => "da", "HR" => "hr", "BG" => "bg",
+            "JP" => "ja", "KR" => "ko", "TH" => "th", "ID" => "id",
+            "RU" => "ru", "TR" => "tr", "IL" => "he ar", "IR" => "fa",
+            "CN" or "TW" => "zh", "HK" or "MO" => "yue zh en",
+            "SG" => "en zh", "IN" => "hi en bn pa", "PK" => "ur pa en", "BD" => "bn",
+            "SA" or "EG" or "AE" or "JO" or "KW" or "OM" or "QA" or "IQ" or "BH" => "ar",
+            "MA" or "DZ" or "TN" or "LB" => "ar fr",
+            _ => null
+        };
+        if (languages is not null) response["Chummer-Starter-Languages"] = languages;
+    }
 
     internal static void ApplyPrivateResponseHeaders(IHeaderDictionary headers)
     {
