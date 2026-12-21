@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 from typing import Any
 
-import yaml
+import chummer_yaml as yaml
 
 
 CONTRACT_NAME = "chummer.public-download-only-compose-materialization/v1"

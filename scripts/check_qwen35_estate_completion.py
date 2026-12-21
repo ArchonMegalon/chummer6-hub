@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import yaml
+import chummer_yaml as yaml
 
 
 RUN_SERVICES_ROOT = Path("/docker/chummercomplete/chummer.run-services")

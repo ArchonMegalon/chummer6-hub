@@ -129,7 +129,7 @@ def load_compose_subset(path: Path) -> dict[str, object]:
 
 def load_compose_payload(path: Path) -> dict[str, object]:
     try:
-        import yaml  # type: ignore[import-not-found]
+        import chummer_yaml as yaml  # type: ignore[import-not-found]
 
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
         return loaded if isinstance(loaded, dict) else {}

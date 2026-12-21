@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 PACKAGE_ID = "next90-m141-hub-keep-route-support-and-publication-surfaces-from-claiming-parity-for-the"

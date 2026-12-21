@@ -12,7 +12,7 @@ from typing import Callable
 from urllib.parse import unquote
 from zlib import decompress, error as ZlibError
 
-import yaml
+import chummer_yaml as yaml
 
 
 PACKAGE_ID = "next90-m111-hub-support-concierge"

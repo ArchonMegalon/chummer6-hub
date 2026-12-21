@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 from contextlib import redirect_stderr
 from io import StringIO
-import yaml
+import chummer_yaml as yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 PACKAGE_ID = "next90-m121-hub-persist-session-turn-ledger-handoff-runboard-state-and-r"

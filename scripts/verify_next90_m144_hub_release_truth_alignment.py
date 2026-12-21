@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-import yaml
+import chummer_yaml as yaml
 
 
 PACKAGE_ID = "next90-m144-hub-keep-public-and-signed-in-shelf-bytes-proof-routes-and-release-truth-ali"

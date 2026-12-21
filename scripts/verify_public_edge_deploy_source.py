@@ -10,7 +10,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import yaml
+# The trusted deployment launcher uses python -I with system PyYAML.
+if sys.flags.isolated:
+    import yaml
+else:
+    import chummer_yaml as yaml
 
 
 ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+import chummer_yaml as yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]

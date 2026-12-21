@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +22,7 @@ DO_NOT_REOPEN_REASON = (
     "instead of reopening this governed community-operations slice."
 )
 SOURCE_FILES = [
+    "scripts/chummer_yaml.py",
     "Chummer.Run.Api/Contracts/OrganizerOpsContracts.cs",
     "Chummer.Campaign.Contracts/CampaignContracts.cs",
     "Chummer.Run.Api/Controllers/CampaignSpineController.cs",

@@ -5,7 +5,7 @@ import argparse
 from pathlib import Path
 
 import requests
-import yaml
+import chummer_yaml as yaml
 
 from absolute_completion_common import LocalHubApp, WORKSPACE_ROOT, completion_path, now_iso, write_json, write_text
 

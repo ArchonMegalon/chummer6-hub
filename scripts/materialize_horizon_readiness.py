@@ -16,7 +16,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import yaml  # type: ignore  # local dependency-free YAML reader
+import chummer_yaml as yaml  # type: ignore  # local dependency-free YAML reader
 
 
 CONTRACT_NAME = "chummer.horizon_readiness.v1"

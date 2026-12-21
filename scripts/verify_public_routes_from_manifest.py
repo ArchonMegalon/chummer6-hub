@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlparse
 
-import yaml
+import chummer_yaml as yaml
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent

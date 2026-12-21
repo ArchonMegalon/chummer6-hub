@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -24,11 +24,13 @@ DO_NOT_REOPEN_REASON = (
     "of reopening this package."
 )
 SOURCE_FILES = [
+    "scripts/chummer_yaml.py",
     "Chummer.Run.Api/Services/RunsiteOrientationRequestComposerService.cs",
     "Chummer.Run.Api/Controllers/InternalRunsiteOrientationController.cs",
     "Chummer.Run.Api/ServiceCollectionBoundedContextExtensions.cs",
     "Chummer.Tests/RunsiteOrientationRequestComposerServiceTests.cs",
     "scripts/materialize_hub_local_release_proof.py",
+    "scripts/strict_json_contract.py",
     "scripts/verify_runsite_orientation_requests.py",
     "scripts/ai/verify.sh",
     "tests/test_hub_local_release_proof_native_support_route.py",

@@ -14,6 +14,7 @@ from zlib import compress
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "verify_install_aware_support_concierge.py"
 SOURCE_FILES = [
+    "scripts/chummer_yaml.py",
     "Chummer.Run.Api/Services/Support/SupportConciergePacketService.cs",
     "Chummer.Run.Api/Controllers/SupportCasesController.cs",
     "Chummer.Run.Api/ServiceCollectionBoundedContextExtensions.cs",
