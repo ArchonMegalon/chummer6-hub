@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +21,7 @@ DO_NOT_REOPEN_REASON = (
     "registry row, queue row, and design-queue row instead of reopening the campaign/support/install-aware receipt lane."
 )
 SOURCE_FILES = [
+    "scripts/chummer_yaml.py",
     "Chummer.Control.Contracts/SupportContracts.cs",
     "Chummer.Run.Api/Services/Support/SupportAssistantService.cs",
     "Chummer.Run.Api/Services/Community/CampaignSpineService.cs",

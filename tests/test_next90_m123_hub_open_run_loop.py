@@ -7,12 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / 'scripts' / 'verify_next90_m123_hub_open_run_loop.py'
 SOURCE_FILES = [
+    "scripts/chummer_yaml.py",
     'Chummer.Run.Api/Contracts/OpenRunContracts.cs',
     'Chummer.Run.Api/Controllers/CampaignSpineController.cs',
     'Chummer.Run.Api/Services/Community/CampaignSpineService.cs',

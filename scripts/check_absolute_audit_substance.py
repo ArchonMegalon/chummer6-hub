@@ -11,7 +11,7 @@ from typing import Any
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-import yaml
+import chummer_yaml as yaml
 from materialize_google_oauth_linking_proof import verify_receipt as verify_google_oauth_linking_receipt
 from materialize_portable_receipts_audit import scan_published_receipts
 

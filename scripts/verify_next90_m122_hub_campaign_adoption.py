@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 PACKAGE_ID = "next90-m122-hub-implement-campaign-adoption-wizard-state-runner-goal-per"

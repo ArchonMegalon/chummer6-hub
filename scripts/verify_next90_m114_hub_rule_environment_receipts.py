@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 PACKAGE_ID = "next90-m114-hub-rule-environment-receipts"

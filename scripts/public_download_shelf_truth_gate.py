@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import requests
-import yaml
+import chummer_yaml as yaml
 
 
 OUT_PATHS = (

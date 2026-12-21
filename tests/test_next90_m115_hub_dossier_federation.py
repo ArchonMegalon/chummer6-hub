@@ -7,12 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "verify_next90_m115_hub_dossier_federation.py"
 PACKAGE_ID = "next90-m115-hub-dossier-federation-orchestration"
 SOURCE_FILES = [
+    "scripts/chummer_yaml.py",
     "Chummer.Run.Api/Contracts/CampaignFederationContracts.cs",
     "Chummer.Run.Api/Controllers/CampaignSpineController.cs",
     "Chummer.Run.Api/Services/Community/CampaignFederationOrchestrationService.cs",

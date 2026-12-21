@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import yaml
+import chummer_yaml as yaml
 
 
 RUN_SERVICES_ROOT = Path(__file__).resolve().parents[1]

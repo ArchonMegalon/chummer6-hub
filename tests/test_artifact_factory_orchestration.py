@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +17,7 @@ CANONICAL_FLEET_QUEUE = Path("/docker/fleet/.codex-studio/published/NEXT_90_DAY_
 CANONICAL_DESIGN_QUEUE = Path("/docker/chummercomplete/chummer-design/products/chummer/NEXT_90_DAY_QUEUE_STAGING.generated.yaml")
 PACKAGE_ID = "next90-m107-hub-artifact-factory"
 SOURCE_FILES = [
+    "scripts/chummer_yaml.py",
     "scripts/verify_artifact_factory_orchestration.py",
     "scripts/ai/verify.sh",
     "scripts/launch_artifact_factory_source_pack_batch.py",

@@ -9,7 +9,7 @@ import tempfile
 import textwrap
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 from PIL import Image, ImageDraw, ImageFont
 import requests
 

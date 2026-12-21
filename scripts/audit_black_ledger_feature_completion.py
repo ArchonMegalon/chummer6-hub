@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 
-import yaml
+import chummer_yaml as yaml
 
 
 ROOT = Path("/docker/chummercomplete")

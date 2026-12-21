@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 PACKAGE_ID = "next90-m128-hub-implement-privacy-bounded-support-crash-feedback-telemet"

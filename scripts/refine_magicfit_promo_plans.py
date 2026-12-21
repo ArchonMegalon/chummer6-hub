@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
+import chummer_yaml as yaml
 
 
 def env_path(name: str, default: Path | str) -> Path:

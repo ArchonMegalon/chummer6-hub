@@ -8,13 +8,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "verify_next90_m117_hub_artifact_shelf_v2.py"
 PACKAGE_ID = "next90-m117-hub-artifact-shelf-v2"
 SOURCE_FILES = [
+    "scripts/chummer_yaml.py",
     ".codex-studio/published/HUB_LOCAL_RELEASE_PROOF.generated.json",
     "Chummer.Run.Api/Controllers/PublicLandingController.cs",
     "Chummer.Run.Api/Services/Community/CreatorPublicationRegistryBridge.cs",

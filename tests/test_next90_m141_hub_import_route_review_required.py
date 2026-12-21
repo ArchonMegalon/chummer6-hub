@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +17,7 @@ FLEET_QUEUE_STAGING = Path("/docker/fleet/.codex-studio/published/NEXT_90_DAY_QU
 DESIGN_QUEUE_STAGING = Path("/docker/chummercomplete/chummer-design/products/chummer/NEXT_90_DAY_QUEUE_STAGING.generated.yaml")
 SUCCESSOR_REGISTRY = Path("/docker/chummercomplete/chummer-design/products/chummer/NEXT_90_DAY_PRODUCT_ADVANCE_REGISTRY.yaml")
 SOURCE_FILES = [
+    "scripts/chummer_yaml.py",
     "Chummer.Run.Api/Services/ImportRouteParityProofGuardService.cs",
     "Chummer.Run.Api/Services/PublicTrustPulseService.cs",
     "Chummer.Run.Api/Services/PublicReleaseManifestService.cs",

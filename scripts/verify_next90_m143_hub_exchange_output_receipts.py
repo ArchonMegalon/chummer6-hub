@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 PACKAGE_ID = "next90-m143-hub-bind-exchange-and-outward-facing-output-routes-to-visible-receipt-or-bou"

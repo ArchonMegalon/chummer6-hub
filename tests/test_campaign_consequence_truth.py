@@ -13,6 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "verify_campaign_consequence_truth.py"
 RELEASE_PROOF = REPO_ROOT / ".codex-studio" / "published" / "HUB_LOCAL_RELEASE_PROOF.generated.json"
 SOURCE_FILES = [
+    "scripts/chummer_yaml.py",
     "Chummer.Run.Api/Controllers/CampaignSpineController.cs",
     "Chummer.Run.Api/Contracts/CampaignWorkspaceServerPlaneContracts.cs",
     "Chummer.Run.Api/Services/Community/CampaignSpineService.cs",

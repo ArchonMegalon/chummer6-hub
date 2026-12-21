@@ -8,13 +8,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "verify_next90_m122_hub_campaign_adoption.py"
 MATERIALIZER = REPO_ROOT / "scripts" / "materialize_next90_m122_hub_campaign_adoption_proof.py"
 SOURCE_FILES = [
+    "scripts/chummer_yaml.py",
     "Chummer.Run.Api/Contracts/CampaignAdoptionContracts.cs",
     "Chummer.Run.Api/Controllers/CampaignSpineController.cs",
     "Chummer.Run.Api/Services/Community/CommunityStore.cs",

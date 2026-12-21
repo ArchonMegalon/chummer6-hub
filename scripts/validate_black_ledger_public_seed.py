@@ -5,7 +5,7 @@ import argparse
 import os
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 from absolute_completion_common import completion_path, now_iso, write_json
 

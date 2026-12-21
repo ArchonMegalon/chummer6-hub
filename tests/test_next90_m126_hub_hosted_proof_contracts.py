@@ -7,12 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
+import chummer_yaml as yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "verify_next90_m126_hub_hosted_proof_contracts.py"
 SOURCE_FILES = [
+    "scripts/chummer_yaml.py",
     "Chummer.Run.Api/Contracts/HostedProofContractContracts.cs",
     "Chummer.Run.Api/Services/Support/HostedProofContractService.cs",
     "Chummer.Run.Api/ServiceCollectionBoundedContextExtensions.cs",
