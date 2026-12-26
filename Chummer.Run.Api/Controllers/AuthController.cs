@@ -457,6 +457,8 @@ public sealed class AuthController : Controller
                 var verification = _emailLinks.ReadVerificationToken(nextPath[prefix.Length..]);
                 if (!_emailLinks.MatchesVerifiedEmailSubject(verification, session.SubjectId))
                     return BadRequest("This link does not match the email address.");
+                if (!_links.IsCurrentRecoveryEmail(verification.AccountSubjectId, verification.Email, verification.IdentityLinkId))
+                    return Conflict("This recovery email request changed. Start again from your account settings.");
                 if (entryState == AuthEntrySessionState.Authenticated)
                 {
                     var current = await _identity.RequireSubjectAsync(Request, cancellationToken);
@@ -477,17 +479,14 @@ public sealed class AuthController : Controller
         {
             if (entryState != AuthEntrySessionState.Guest)
                 return Conflict("You’re already signed in. Sign out before using an email link.");
-            var prior = _links.FindLinkedIdentity("email", session.Email!);
-            if (prior is not null && _accounts.GetById(prior.UserId)?.SubjectId != session.SubjectId)
-                return Conflict("This email belongs to another account. Use its original sign-in method.");
-            HubUserEnsureResult ensuredUser = _accounts.EnsureUserWithStatus(session.SubjectId, session.DisplayName, session.Email);
-            if (!string.IsNullOrWhiteSpace(session.Email))
+            HubUserEnsureResult ensuredUser;
+            try
             {
-                var emailLink = _links.LinkEmail(new LinkEmailIdentityRequest(
-                    SubjectId: session.SubjectId,
-                    Email: session.Email,
-                    MakePrimary: true));
-                _links.ConfirmIdentityLink(new ConfirmIdentityLinkRequest(session.SubjectId, emailLink.IdentityLinkId));
+                ensuredUser = _links.AcceptVerifiedEmailSignIn(session.SubjectId, session.DisplayName, session.Email!);
+            }
+            catch (InvalidOperationException)
+            {
+                return Conflict("This email could not be linked. Start again using the account’s original sign-in method.");
             }
 
             await _participationNotifications.NotifyAccountOpenedIfNeededAsync(
@@ -571,7 +570,12 @@ public sealed class AuthController : Controller
                 SecondaryHref: "/home"));
         }
 
-        var accountUser = _accounts.GetBySubject(payload.AccountSubjectId) ?? _accounts.EnsureUser(payload.AccountSubjectId);
+        var accountUser = _accounts.GetBySubject(payload.AccountSubjectId);
+        if (accountUser is null)
+        {
+            await TryClearBrowserSessionAsync(cancellationToken);
+            return Conflict("This recovery email could not be confirmed. Start again from your account settings.");
+        }
         var existingEmailLink = _links.FindLinkedIdentity("email", payload.Email);
         if (existingEmailLink is not null
             && !string.Equals(existingEmailLink.UserId, accountUser.UserId, StringComparison.OrdinalIgnoreCase))
@@ -588,11 +592,15 @@ public sealed class AuthController : Controller
                 SecondaryHref: "/home"));
         }
 
-        var linked = _links.LinkEmail(new LinkEmailIdentityRequest(
-            SubjectId: payload.AccountSubjectId,
-            Email: payload.Email,
-            MakePrimary: false));
-        _links.ConfirmIdentityLink(new ConfirmIdentityLinkRequest(payload.AccountSubjectId, linked.IdentityLinkId));
+        try
+        {
+            _links.ConfirmEmailLink(payload.AccountSubjectId, payload.Email, payload.IdentityLinkId);
+        }
+        catch (InvalidOperationException)
+        {
+            await TryClearBrowserSessionAsync(cancellationToken);
+            return Conflict("This recovery email could not be confirmed. Start again from your account settings.");
+        }
 
         try
         {

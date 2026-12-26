@@ -102,7 +102,7 @@ public sealed class IdentityLinkService
             return _store.LinkedIdentities.FirstOrDefault(link =>
                 string.Equals(link.Provider, normalizedProvider, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(link.ProviderSubject, normalizedSubject, StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(link.Status, "revoked", StringComparison.OrdinalIgnoreCase));
+                && IsOwnedIdentity(link));
         }
     }
 
@@ -120,11 +120,84 @@ public sealed class IdentityLinkService
             return _store.LinkedIdentities.FirstOrDefault(link =>
                 string.Equals(link.UserId, normalizedUserId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(link.Provider, normalizedProvider, StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(link.Status, "revoked", StringComparison.OrdinalIgnoreCase));
+                && IsOwnedIdentity(link));
         }
     }
 
-    public LinkedIdentityDto LinkEmail(LinkEmailIdentityRequest request)
+    private static bool IsOwnedIdentity(LinkedIdentityDto link)
+        => !string.Equals(link.Status, "revoked", StringComparison.OrdinalIgnoreCase)
+            // Pending email requests must not reserve an address or hide its verified owner.
+            && (!string.Equals(link.Provider, "email", StringComparison.OrdinalIgnoreCase)
+                || (string.Equals(link.Status, "verified", StringComparison.OrdinalIgnoreCase)
+                    && link.VerifiedAtUtc is not null));
+
+    internal HubUserEnsureResult AcceptVerifiedEmailSignIn(string subjectId, string? displayName, string email)
+    {
+        // The browser ticket already proved this address. Keep the owner check,
+        // primary selection and confirmation in one synchronous store scope.
+        using (_store.Enter())
+        {
+            var prior = FindLinkedIdentity("email", email);
+            if (prior is not null && _accounts.GetById(prior.UserId)?.SubjectId != subjectId)
+                throw new InvalidOperationException("This email belongs to another account.");
+            var user = _accounts.EnsureUserWithStatus(subjectId, displayName, email);
+            var link = LinkEmail(new(subjectId, email, MakePrimary: true));
+            ConfirmIdentityLink(new(subjectId, link.IdentityLinkId));
+            return user;
+        }
+    }
+
+    internal bool IsCurrentRecoveryEmail(string subjectId, string email, string linkId)
+    {
+        using (_store.Enter())
+        {
+            var account = _accounts.GetBySubject(subjectId);
+            return account is not null && ActiveEmail(account.UserId, email)?.IdentityLinkId == linkId;
+        }
+    }
+
+    // Plan the protected callback before sending. Only persist after the mail
+    // service accepts the request, and only if the observed account/link still exists.
+    internal sealed record RecoveryStart(HubUserDto Account, string Email, LinkedIdentityDto? Previous, string LinkId);
+
+    internal RecoveryStart PrepareRecoveryEmail(HubUserDto account, string email)
+    {
+        using (_store.Enter())
+        {
+            var previous = ActiveEmail(account.UserId, email);
+            return new(account, email, previous, previous is not null && IsOwnedIdentity(previous)
+                ? previous.IdentityLinkId : AccountService.NewId("idl"));
+        }
+    }
+
+    private LinkedIdentityDto? ActiveEmail(string userId, string email)
+        => _store.LinkedIdentities.FirstOrDefault(link =>
+            string.Equals(link.UserId, userId, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(link.Provider, "email", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(link.ProviderSubject, email, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(link.Status, "revoked", StringComparison.OrdinalIgnoreCase));
+
+    internal LinkedIdentityDto RecordRecoveryEmail(RecoveryStart start)
+    {
+        using (_store.Enter())
+        {
+            var current = _accounts.GetBySubject(start.Account.SubjectId);
+            if (current is null || current.UserId != start.Account.UserId
+                || current.CreatedAtUtc != start.Account.CreatedAtUtc
+                || current.AccountIncarnationId != start.Account.AccountIncarnationId
+                || ActiveEmail(current.UserId, start.Email) != start.Previous
+                || (FindLinkedIdentity("email", start.Email) is { } owner && owner.UserId != current.UserId))
+                throw new InvalidOperationException("The account or email changed. Start verification again.");
+            if (start.Previous is { } existing && IsOwnedIdentity(existing))
+                return existing;
+
+            return LinkEmail(new(current.SubjectId, start.Email, MakePrimary: false), start.LinkId);
+        }
+    }
+
+    public LinkedIdentityDto LinkEmail(LinkEmailIdentityRequest request) => LinkEmail(request, null);
+
+    private LinkedIdentityDto LinkEmail(LinkEmailIdentityRequest request, string? pendingId)
     {
         var subjectId = AccountService.NormalizeRequired(request.SubjectId, nameof(request.SubjectId));
         var email = AccountService.NormalizeRequired(request.Email, nameof(request.Email)).ToLowerInvariant();
@@ -133,10 +206,8 @@ public sealed class IdentityLinkService
 
         using (_store.Enter())
         {
-            var existingIndex = _store.LinkedIdentities.FindIndex(link =>
-                string.Equals(link.UserId, user.UserId, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(link.Provider, "email", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(link.ProviderSubject, email, StringComparison.OrdinalIgnoreCase));
+            var active = ActiveEmail(user.UserId, email);
+            var existingIndex = active is null ? -1 : _store.LinkedIdentities.IndexOf(active);
 
             if (existingIndex >= 0)
             {
@@ -148,6 +219,7 @@ public sealed class IdentityLinkService
 
                 var updated = existing with
                 {
+                    IdentityLinkId = pendingId ?? existing.IdentityLinkId,
                     DisplayLabel = email,
                     IsPrimary = request.MakePrimary || existing.IsPrimary,
                     UpdatedAtUtc = now,
@@ -164,7 +236,7 @@ public sealed class IdentityLinkService
             }
 
             var created = new LinkedIdentityDto(
-                IdentityLinkId: AccountService.NewId("idl"),
+                IdentityLinkId: pendingId ?? AccountService.NewId("idl"),
                 UserId: user.UserId,
                 Provider: "email",
                 LinkKind: "password_or_magic_link",
@@ -201,6 +273,22 @@ public sealed class IdentityLinkService
             }
 
             var existing = _store.LinkedIdentities[index];
+            if (string.Equals(existing.Status, "revoked", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("This identity link has been revoked. Start a new verification.");
+            }
+
+            if (string.Equals(existing.Provider, "email", StringComparison.OrdinalIgnoreCase)
+                && _store.LinkedIdentities.Any(link =>
+                    string.Equals(link.Provider, "email", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(link.ProviderSubject, existing.ProviderSubject, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(link.UserId, user.UserId, StringComparison.OrdinalIgnoreCase)
+                    && IsOwnedIdentity(link)))
+            {
+                // Recheck under the mutation lock: another pending request may have won verification.
+                throw new InvalidOperationException("This email is already linked to another Chummer account.");
+            }
+
             var updated = existing with
             {
                 Status = existing.Provider.Equals("email", StringComparison.OrdinalIgnoreCase)
@@ -218,6 +306,29 @@ public sealed class IdentityLinkService
             _store.LinkedIdentities[index] = updated;
             _store.PersistLocked();
             return updated;
+        }
+    }
+
+    public LinkedIdentityDto ConfirmEmailLink(string subjectId, string email, string identityLinkId)
+    {
+        var normalizedSubjectId = AccountService.NormalizeRequired(subjectId, nameof(subjectId));
+        var normalizedEmail = AccountService.NormalizeRequired(email, nameof(email));
+        using (_store.Enter())
+        {
+            var user = _accounts.GetBySubject(normalizedSubjectId);
+            var link = _store.LinkedIdentities.FirstOrDefault(link =>
+                user is not null && string.Equals(link.IdentityLinkId, identityLinkId, StringComparison.Ordinal)
+                && string.Equals(link.UserId, user.UserId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(link.Provider, "email", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(link.ProviderSubject, normalizedEmail, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(link.Status, "revoked", StringComparison.OrdinalIgnoreCase));
+            if (link is null)
+            {
+                throw new InvalidOperationException("No active email verification request matches this account and address.");
+            }
+
+            // A recovery callback confirms its existing request; it cannot recreate a revoked link.
+            return ConfirmIdentityLink(new ConfirmIdentityLinkRequest(normalizedSubjectId, link.IdentityLinkId));
         }
     }
 
