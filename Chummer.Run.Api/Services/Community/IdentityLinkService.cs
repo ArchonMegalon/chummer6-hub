@@ -59,9 +59,10 @@ public sealed class IdentityLinkService
 
     public AccountLinkSummaryDto GetSummary(string subjectId)
     {
-        var user = _accounts.EnsureUser(subjectId, subjectId);
         using (_store.Enter())
         {
+            // Resolve the account and its links under one store lease so erasure cannot split them.
+            var user = _accounts.EnsureUser(subjectId, subjectId);
             var identities = _store.LinkedIdentities
                 .Where(link => string.Equals(link.UserId, user.UserId, StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(static link => link.IsPrimary)
@@ -201,11 +202,11 @@ public sealed class IdentityLinkService
     {
         var subjectId = AccountService.NormalizeRequired(request.SubjectId, nameof(request.SubjectId));
         var email = AccountService.NormalizeRequired(request.Email, nameof(request.Email)).ToLowerInvariant();
-        var user = _accounts.EnsureUser(subjectId, subjectId);
         var now = DateTimeOffset.UtcNow;
 
         using (_store.Enter())
         {
+            var user = _accounts.EnsureUser(subjectId, subjectId);
             var active = ActiveEmail(user.UserId, email);
             var existingIndex = active is null ? -1 : _store.LinkedIdentities.IndexOf(active);
 
@@ -259,11 +260,15 @@ public sealed class IdentityLinkService
     {
         var subjectId = AccountService.NormalizeRequired(request.SubjectId, nameof(request.SubjectId));
         var identityLinkId = AccountService.NormalizeRequired(request.IdentityLinkId, nameof(request.IdentityLinkId));
-        var user = _accounts.EnsureUser(subjectId, subjectId);
         var now = DateTimeOffset.UtcNow;
 
         using (_store.Enter())
         {
+            _store.EnsureSubjectNotErasingLocked(subjectId);
+            // Confirmation requires an existing account. Ensuring it here could
+            // persist profile changes before the identity write succeeds.
+            var user = _accounts.GetBySubject(subjectId)
+                ?? throw new KeyNotFoundException($"Unknown identity link: {identityLinkId}");
             var index = _store.LinkedIdentities.FindIndex(link =>
                 string.Equals(link.IdentityLinkId, identityLinkId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(link.UserId, user.UserId, StringComparison.OrdinalIgnoreCase));
@@ -304,7 +309,17 @@ public sealed class IdentityLinkService
                     : "Provider-backed identity link confirmed."
             };
             _store.LinkedIdentities[index] = updated;
-            _store.PersistLocked();
+            try
+            {
+                _store.PersistLocked();
+            }
+            catch
+            {
+                // Restore memory only. An uncertain primary commit keeps the
+                // store poisoned until a fresh instance reconciles its head.
+                _store.LinkedIdentities[index] = existing;
+                throw;
+            }
             return updated;
         }
     }
@@ -337,7 +352,6 @@ public sealed class IdentityLinkService
         var subjectId = AccountService.NormalizeRequired(request.SubjectId, nameof(request.SubjectId));
         var provider = NormalizeProvider(request.Provider);
         var providerSubject = AccountService.NormalizeRequired(request.ProviderSubject, nameof(request.ProviderSubject));
-        var user = _accounts.EnsureUser(subjectId, subjectId);
         var now = DateTimeOffset.UtcNow;
         var linkKind = ResolveExternalIdentityLinkKind(provider);
         var status = ResolveExternalIdentityStatus(provider);
@@ -347,6 +361,7 @@ public sealed class IdentityLinkService
 
         using (_store.Enter())
         {
+            var user = _accounts.EnsureUser(subjectId, subjectId);
             var conflictingIndex = _store.LinkedIdentities.FindIndex(link =>
                 string.Equals(link.Provider, provider, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(link.ProviderSubject, providerSubject, StringComparison.OrdinalIgnoreCase)
@@ -469,11 +484,11 @@ public sealed class IdentityLinkService
         var channelKind = NormalizeChannelKind(request.ChannelKind);
         var channelHandle = AccountService.NormalizeOptional(request.ChannelHandle) ?? channelKind;
         var normalizedHandle = NormalizeRequiredChannelHandle(channelKind, channelHandle);
-        var user = _accounts.EnsureUser(subjectId, subjectId);
         var now = DateTimeOffset.UtcNow;
 
         using (_store.Enter())
         {
+            var user = _accounts.EnsureUser(subjectId, subjectId);
             var existingIndex = _store.ChannelLinks.FindIndex(link =>
                 string.Equals(link.UserId, user.UserId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(link.ChannelKind, channelKind, StringComparison.OrdinalIgnoreCase));
@@ -541,7 +556,6 @@ public sealed class IdentityLinkService
         var requestedChannelHandle = NormalizeOptionalChannelHandle(
             normalizedChannelKind,
             AccountService.NormalizeOptional(request.ChannelHandle));
-        var user = _accounts.EnsureUser(subjectId, subjectId);
         var now = DateTimeOffset.UtcNow;
         var purpose = ResolveChannelPurpose(normalizedChannelKind, request.Purpose);
         var aiSupportOpeningPrompt = ResolveAiSupportOpeningPrompt(normalizedChannelKind, request.AiSupportOpeningPrompt);
@@ -551,6 +565,7 @@ public sealed class IdentityLinkService
 
         using (_store.Enter())
         {
+            var user = _accounts.EnsureUser(subjectId, subjectId);
             var existingIndex = _store.ChannelLinks.FindIndex(link =>
                 string.Equals(link.UserId, user.UserId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(link.ChannelKind, normalizedChannelKind, StringComparison.OrdinalIgnoreCase));
@@ -610,11 +625,11 @@ public sealed class IdentityLinkService
     {
         var normalizedSubjectId = AccountService.NormalizeRequired(subjectId, nameof(subjectId));
         var normalizedChannelKind = NormalizeChannelKind(channelKind);
-        var user = _accounts.EnsureUser(normalizedSubjectId, normalizedSubjectId);
 
         string? resolvedHandle;
         using (_store.Enter())
         {
+            var user = _accounts.EnsureUser(normalizedSubjectId, normalizedSubjectId);
             var stored = _store.ChannelLinks.FirstOrDefault(link =>
                 string.Equals(link.UserId, user.UserId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(link.ChannelKind, normalizedChannelKind, StringComparison.OrdinalIgnoreCase));

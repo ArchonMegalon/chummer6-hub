@@ -1,7 +1,9 @@
 using Chummer.Run.Api.Services.Community;
 using Chummer.Run.Contracts.Community;
+using Chummer.Storage.Teable;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using System.Text.Json;
 using System.Threading;
 using Xunit;
 
@@ -9,6 +11,30 @@ namespace Chummer.Tests;
 
 public sealed class IdentityLinkServiceTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AccountAndIdentityUseOneStoreSnapshot(bool createLink)
+    {
+        // A second outer read would let deletion change the account between
+        // its lookup and the link operation. Compare to one explicit lease.
+        int CountReads(bool explicitLease)
+        {
+            using var remote = new TeableRevisionStoreTests.Remote();
+            using EmailFixture fixture = new(remote);
+            new AccountService(fixture.Store).EnsureUser("subject.snapshot");
+            int before = remote.GetRequests;
+            using var lease = explicitLease ? fixture.Store.Enter() : null;
+            if (createLink) fixture.Links.LinkEmail(new("subject.snapshot", "pending@example.invalid"));
+            else fixture.Links.GetSummary("subject.snapshot");
+            return remote.GetRequests - before;
+        }
+
+        int oneLease = CountReads(true);
+        Assert.True(oneLease > 0);
+        Assert.Equal(oneLease, CountReads(false));
+    }
+
     [Theory]
     [InlineData("pending_verification", false)]
     [InlineData("pending_verification", true)]
@@ -62,6 +88,129 @@ public sealed class IdentityLinkServiceTests
         Assert.Equal(verified.IdentityLinkId, fixture.Links.FindLinkedIdentity("email", "runner@example.com")?.IdentityLinkId);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void FailedEmailConfirmationRestoresStateBeforeUnrelatedSaveAndReload(
+        bool viaEmailCallback, bool profileNeedsNormalization)
+    {
+        using EmailFixture fixture = new();
+        LinkedIdentityDto pending = fixture.Links.LinkEmail(new("subject.owner", "runner@example.com", MakePrimary: true));
+        LinkedIdentityDto competing = fixture.Links.LinkEmail(new("subject.competing", "RUNNER@example.com"));
+        using (fixture.Store.Enter())
+        {
+            if (profileNeedsNormalization)
+            {
+                fixture.Store.UsersById[pending.UserId] = fixture.Store.UsersById[pending.UserId] with { Timezone = "" };
+                fixture.Store.PersistLocked();
+            }
+        }
+
+        var usersBefore = fixture.Store.UsersById.ToArray();
+        var subjectsBefore = fixture.Store.UserIdBySubjectId.ToArray();
+        var identitiesBefore = fixture.Store.LinkedIdentities.ToArray();
+        string accountBefore = JsonSerializer.Serialize(fixture.Store.UsersById[pending.UserId]);
+        byte[] persistedBefore = File.ReadAllBytes(fixture.Store.StoragePath);
+        // A directory at the staging-file path makes the local write fail
+        // before it can replace the authoritative snapshot, even when run as root.
+        string blockedWritePath = fixture.Store.StoragePath + ".tmp";
+        Directory.CreateDirectory(blockedWritePath);
+        try
+        {
+            Exception? failure = Record.Exception(() =>
+                ConfirmEmailIdentity(fixture.Links, "subject.owner", pending, viaEmailCallback));
+            Assert.True(failure is IOException or UnauthorizedAccessException,
+                $"Expected an injected local write failure, got {failure}");
+        }
+        finally
+        {
+            Directory.Delete(blockedWritePath);
+        }
+
+        Assert.Equal(usersBefore, fixture.Store.UsersById.ToArray());
+        Assert.Equal(subjectsBefore, fixture.Store.UserIdBySubjectId.ToArray());
+        Assert.Equal(identitiesBefore, fixture.Store.LinkedIdentities.ToArray());
+        Assert.Equal(persistedBefore, File.ReadAllBytes(fixture.Store.StoragePath));
+        Assert.Null(fixture.Links.FindLinkedIdentity("email", "runner@example.com"));
+        Assert.Null(fixture.Links.FindLinkedIdentityForUser(pending.UserId, "email"));
+
+        new AccountService(fixture.Store).EnsureUser("subject.unrelated", "Unrelated runner");
+        Assert.Equal(identitiesBefore, fixture.Store.LinkedIdentities.ToArray());
+        Assert.Equal(accountBefore, JsonSerializer.Serialize(fixture.Store.UsersById[pending.UserId]));
+
+        using CommunityStore reloaded = new(BuildConfiguration(fixture.Root), NullLogger<CommunityStore>.Instance);
+        AccountService accounts = new(reloaded);
+        IdentityLinkService links = new(reloaded, accounts);
+        Assert.NotNull(accounts.GetBySubject("subject.unrelated"));
+        Assert.Equal(accountBefore, JsonSerializer.Serialize(accounts.GetBySubject("subject.owner")));
+        Assert.Equal(identitiesBefore, reloaded.LinkedIdentities.ToArray());
+        Assert.Null(links.FindLinkedIdentity("email", "runner@example.com"));
+        Assert.Null(links.FindLinkedIdentityForUser(pending.UserId, "email"));
+
+        // Failed confirmation must neither reserve the address nor prevent
+        // another pending request from becoming its sole verified owner.
+        LinkedIdentityDto verified = links.ConfirmIdentityLink(new("subject.competing", competing.IdentityLinkId));
+        Assert.Equal("verified", verified.Status);
+        Assert.Equal(verified.IdentityLinkId, links.FindLinkedIdentity("email", "runner@example.com")?.IdentityLinkId);
+        Assert.Throws<InvalidOperationException>(() =>
+            ConfirmEmailIdentity(links, "subject.owner", pending, viaEmailCallback));
+        Assert.Equal(pending, reloaded.LinkedIdentities.Single(link => link.IdentityLinkId == pending.IdentityLinkId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UncertainEmailConfirmationRequiresColdReconciliationWithoutReplay(bool viaEmailCallback)
+    {
+        using var remote = new TeableRevisionStoreTests.Remote();
+        using EmailFixture fixture = new(remote);
+        CommunityStore store = fixture.Store;
+        AccountService accounts = new(store);
+        IdentityLinkService links = fixture.Links;
+        LinkedIdentityDto pending = links.LinkEmail(new("subject.owner", "runner@example.com", MakePrimary: true));
+        LinkedIdentityDto competing = links.LinkEmail(new("subject.competing", "runner@example.com"));
+        string accountBefore = JsonSerializer.Serialize(accounts.GetBySubject("subject.owner"));
+        int headPostsBefore = remote.HeadPosts;
+
+        remote.CommitThenFailHard = true;
+        Assert.Throws<TeableRequestFailureException>(() =>
+            ConfirmEmailIdentity(links, "subject.owner", pending, viaEmailCallback));
+        Assert.Equal(headPostsBefore + 1, remote.HeadPosts);
+        Assert.Equal(pending, store.LinkedIdentities.Single(link => link.IdentityLinkId == pending.IdentityLinkId));
+        Assert.Equal(accountBefore, JsonSerializer.Serialize(store.UsersById[pending.UserId]));
+
+        int readsAfterFailure = remote.GetRequests;
+        Assert.Throws<InvalidOperationException>(() => links.FindLinkedIdentity("email", "runner@example.com"));
+        Assert.Throws<InvalidOperationException>(() => accounts.EnsureUser("subject.unrelated"));
+        Assert.Throws<InvalidOperationException>(() =>
+            ConfirmEmailIdentity(links, "subject.owner", pending, viaEmailCallback));
+        Assert.Throws<InvalidOperationException>(() => store.PersistLocked());
+        Assert.Equal(readsAfterFailure, remote.GetRequests);
+        Assert.Equal(headPostsBefore + 1, remote.HeadPosts);
+
+        using CommunityStore reloaded = new(fixture.Configuration, NullLogger<CommunityStore>.Instance, remote.Store());
+        AccountService reloadedAccounts = new(reloaded);
+        IdentityLinkService reloadedLinks = new(reloaded, reloadedAccounts);
+        LinkedIdentityDto verified = Assert.Single(reloaded.LinkedIdentities, link => link.Status == "verified");
+        Assert.Equal(pending.IdentityLinkId, verified.IdentityLinkId);
+        Assert.NotNull(verified.VerifiedAtUtc);
+        Assert.Equal(accountBefore, JsonSerializer.Serialize(reloadedAccounts.GetBySubject("subject.owner")));
+        Assert.Equal(verified.IdentityLinkId, reloadedLinks.FindLinkedIdentity("email", "runner@example.com")?.IdentityLinkId);
+        Assert.Throws<InvalidOperationException>(() =>
+            reloadedLinks.ConfirmIdentityLink(new("subject.competing", competing.IdentityLinkId)));
+        Assert.Equal(headPostsBefore + 1, remote.HeadPosts);
+
+        reloadedAccounts.EnsureUser("subject.unrelated", "Unrelated runner");
+        using CommunityStore final = new(fixture.Configuration, NullLogger<CommunityStore>.Instance, remote.Store());
+        Assert.NotNull(new AccountService(final).GetBySubject("subject.unrelated"));
+        Assert.Equal(verified, Assert.Single(final.LinkedIdentities, link => link.Status == "verified"));
+        Assert.Equal(competing, Assert.Single(final.LinkedIdentities, link => link.Status == "pending_verification"));
+        Assert.Equal(headPostsBefore + 2, remote.HeadPosts);
+        Assert.False(File.Exists(Path.Combine(fixture.Root, "community-store.json")));
+    }
+
     [Fact]
     public void EmailConfirmationRemainsBoundToAccountAndLinkId()
     {
@@ -69,6 +218,7 @@ public sealed class IdentityLinkServiceTests
         LinkedIdentityDto pending = fixture.Links.LinkEmail(new("subject.owner", "runner@example.com"));
 
         Assert.Throws<KeyNotFoundException>(() => fixture.Links.ConfirmIdentityLink(new("subject.other", pending.IdentityLinkId)));
+        Assert.Null(new AccountService(fixture.Store).GetBySubject("subject.other"));
         Assert.Throws<InvalidOperationException>(() => fixture.Links.ConfirmEmailLink("subject.other", "runner@example.com", pending.IdentityLinkId));
         Assert.Throws<InvalidOperationException>(() => fixture.Links.ConfirmEmailLink("subject.owner", "different@example.com", pending.IdentityLinkId));
         Assert.Equal(pending, Assert.Single(fixture.Store.LinkedIdentities));
@@ -515,15 +665,26 @@ public sealed class IdentityLinkServiceTests
         }
     }
 
+    private static LinkedIdentityDto ConfirmEmailIdentity(
+        IdentityLinkService links, string subjectId, LinkedIdentityDto link, bool viaEmailCallback)
+        => viaEmailCallback
+            ? links.ConfirmEmailLink(subjectId, link.ProviderSubject, link.IdentityLinkId)
+            : links.ConfirmIdentityLink(new(subjectId, link.IdentityLinkId));
+
     private sealed class EmailFixture : IDisposable
     {
         public string Root { get; } = CreateTempRoot();
+        public IConfiguration Configuration { get; }
         public CommunityStore Store { get; }
         public IdentityLinkService Links { get; }
 
-        public EmailFixture()
+        public EmailFixture(TeableRevisionStoreTests.Remote? remote = null)
         {
-            Store = new(BuildConfiguration(Root), NullLogger<CommunityStore>.Instance);
+            Configuration = BuildConfiguration(Root, remote is null ? null : new Dictionary<string, string?>
+            {
+                ["CHUMMER_COMMUNITY_STORAGE_PROVIDER"] = "teable"
+            });
+            Store = new(Configuration, NullLogger<CommunityStore>.Instance, remote?.Store());
             Links = new(Store, new AccountService(Store));
         }
 

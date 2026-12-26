@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Chummer.Run.Api.Services;
+using Chummer.Run.Api.Services.Community;
 using Chummer.Run.Contracts.Privacy;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
@@ -33,6 +34,12 @@ public sealed class AccountErasureJournalStoreTests
 
         Assert.Equal(Baseline.AddDays(35), completed.RestoreFenceUntilUtc);
         Assert.Equal(Baseline.AddDays(365), completed.RetainUntilUtc);
+        Assert.Equal(0, store.PruneExpired(Baseline.AddDays(366)));
+        store = fixture.CreateStore();
+        Assert.Equal(completed.OperationId, Assert.Single(store.GetCompletedAwaitingLocalCleanup()).OperationId);
+        store.ConfirmCompletedLocalCleanup(completed, Baseline);
+        store = fixture.CreateStore();
+        Assert.Empty(store.GetCompletedAwaitingLocalCleanup());
         Assert.Equal(0, store.PruneExpired(Baseline.AddDays(365).AddTicks(-1)));
         Assert.Equal(1, store.PruneExpired(Baseline.AddDays(365)));
         Assert.Null(store.Find(subjectKey));
@@ -100,7 +107,8 @@ public sealed class AccountErasureJournalStoreTests
         string userKey = new('b', 64);
         AccountErasureJournalEntry old = store.Begin(subjectKey, userKey, Baseline, new string('c', 64));
         store.MarkIdentityPending(subjectKey, "subject-private", Baseline, old.OperationId);
-        store.Complete(subjectKey, Component("identity", 1, 'd'), Baseline, new string('e', 64), old.OperationId);
+        AccountErasureJournalEntry completed = store.Complete(subjectKey, Component("identity", 1, 'd'), Baseline, new string('e', 64), old.OperationId);
+        store.ConfirmCompletedLocalCleanup(completed, Baseline);
         Assert.Equal(1, store.PruneExpired(Baseline.AddDays(365)));
         AccountErasureJournalEntry current = store.Begin(subjectKey, userKey, Baseline, new string('c', 64));
         Assert.NotEqual(old.OperationId, current.OperationId);
@@ -110,6 +118,7 @@ public sealed class AccountErasureJournalStoreTests
         Assert.Throws<InvalidOperationException>(() => store.MarkIdentityPending(subjectKey, "subject-private", Baseline, old.OperationId));
         Assert.Throws<InvalidOperationException>(() => store.Complete(subjectKey, Component("identity", 1, 'd'), Baseline, new string('e', 64), old.OperationId));
         Assert.Throws<InvalidOperationException>(() => store.MarkExternalAttempt(subjectKey, old.OperationId!, false, Baseline));
+        Assert.Throws<InvalidOperationException>(() => store.ConfirmCompletedLocalCleanup(completed, Baseline));
         Assert.Throws<InvalidOperationException>(() => store.RecordComponent(subjectKey, Component("community", 1, 'd'), Baseline));
         Assert.Equal(before, File.ReadAllBytes(store.StoragePath));
         Assert.Equal(current, store.Find(subjectKey));
@@ -168,6 +177,90 @@ public sealed class AccountErasureJournalStoreTests
         Assert.Null(fixture.CreateStore().Find(subjectKey)?.HostedBuildAttemptedAtUtc);
         store.MarkExternalAttempt(subjectKey, entry.OperationId!, false, Baseline);
         Assert.NotNull(fixture.CreateStore().Find(subjectKey)?.HostedBuildAttemptedAtUtc);
+    }
+
+    [Fact]
+    public void Reconciled_local_checkpoint_is_durable_and_never_authorizes_identity_dispatch()
+    {
+        using Fixture fixture = new();
+        AccountErasureJournalStore store = fixture.CreateStore();
+        CommunityAccountErasureCheckpoint checkpoint = PrepareLocalCheckpoint(store);
+        AccountErasureJournalEntry reconciled = store.ReconcileConfirmedLocalDeletion(checkpoint, "subject-private", Baseline);
+        AccountErasureJournalStore reloaded = fixture.CreateStore();
+        AccountErasureJournalEntry durable = reloaded.Find(checkpoint.SubjectKeySha256)!;
+        Assert.Equal(AccountErasureJournalStage.IdentityPending, durable.Stage);
+        Assert.Equal(Baseline, durable.IdentityReconciliationRequiredAtUtc);
+        Assert.Null(durable.IdentityAttemptedAtUtc);
+        Assert.Equal(checkpoint.Component, Assert.Single(durable.Components, component => component.Component == "community"));
+        Assert.Equal("subject-private", Assert.Single(reloaded.GetPendingIdentityDue(Baseline.AddMinutes(2))).SubjectId);
+        byte[] before = File.ReadAllBytes(store.StoragePath);
+        Assert.Throws<InvalidOperationException>(() => reloaded.MarkExternalAttempt(
+            durable.SubjectKeySha256, durable.OperationId!, identity: true, Baseline.AddMinutes(2)));
+        Assert.Equal(before, File.ReadAllBytes(store.StoragePath));
+        Assert.Equal(reconciled.OperationId, durable.OperationId);
+    }
+
+    [Fact]
+    public void Failed_local_reconciliation_write_leaves_the_started_operation_and_checkpoint_retryable()
+    {
+        using Fixture fixture = new();
+        AccountErasureJournalStore store = fixture.CreateStore();
+        CommunityAccountErasureCheckpoint checkpoint = PrepareLocalCheckpoint(store);
+        byte[] before = File.ReadAllBytes(store.StoragePath);
+        store.PersistenceFaultInjector = _ => throw new IOException("Reconciliation write failed");
+        Assert.Throws<IOException>(() => store.ReconcileConfirmedLocalDeletion(checkpoint, "subject-private", Baseline));
+        Assert.Equal(AccountErasureJournalStage.Started, store.Find(checkpoint.SubjectKeySha256)?.Stage);
+        Assert.Null(store.Find(checkpoint.SubjectKeySha256)?.IdentityReconciliationRequiredAtUtc);
+        Assert.Equal(before, File.ReadAllBytes(store.StoragePath));
+        AccountErasureJournalStore reloaded = fixture.CreateStore();
+        Assert.Equal(AccountErasureJournalStage.Started, Assert.Single(reloaded.GetPendingIdentityDue(Baseline.AddMinutes(2))).Entry.Stage);
+        Assert.Equal(AccountErasureJournalStage.IdentityPending,
+            reloaded.ReconcileConfirmedLocalDeletion(checkpoint, "subject-private", Baseline).Stage);
+    }
+
+    [Theory]
+    [InlineData("operation")]
+    [InlineData("incarnation")]
+    [InlineData("user")]
+    [InlineData("subject")]
+    [InlineData("prior-receipt")]
+    [InlineData("community-receipt")]
+    public void Local_reconciliation_rejects_mismatched_bindings_or_receipts(string mismatch)
+    {
+        using Fixture fixture = new();
+        AccountErasureJournalStore store = fixture.CreateStore();
+        CommunityAccountErasureCheckpoint checkpoint = PrepareLocalCheckpoint(store, omitSupport: mismatch == "prior-receipt");
+        if (mismatch == "community-receipt")
+            store.RecordComponent(checkpoint.SubjectKeySha256, Component("community", 9, 'f'), Baseline, checkpoint.OperationId);
+        checkpoint = mismatch switch
+        {
+            "operation" => checkpoint with { OperationId = Guid.NewGuid().ToString("N") },
+            "incarnation" => checkpoint with { AccountIncarnationKeySha256 = new string('f', 64) },
+            "user" => checkpoint with { UserKeySha256 = new string('f', 64) },
+            _ => checkpoint
+        };
+        byte[] before = File.ReadAllBytes(store.StoragePath);
+        Assert.Throws<InvalidOperationException>(() => store.ReconcileConfirmedLocalDeletion(
+            checkpoint, mismatch == "subject" ? "replacement-subject" : "subject-private", Baseline));
+        Assert.Equal(before, File.ReadAllBytes(store.StoragePath));
+        Assert.Null(fixture.CreateStore().Find(checkpoint.SubjectKeySha256)?.IdentityReconciliationRequiredAtUtc);
+    }
+
+    private static CommunityAccountErasureCheckpoint PrepareLocalCheckpoint(AccountErasureJournalStore store, bool omitSupport = false)
+    {
+        byte[] key = Convert.FromBase64String(Fixture.HmacKey);
+        string subjectKey = AccountErasureService.Hash(key, "subject", "subject-private");
+        AccountErasureJournalEntry entry = store.Begin(subjectKey, new string('b', 64), Baseline, new string('c', 64));
+        store.MarkExternalAttempt(subjectKey, entry.OperationId!, identity: false, Baseline);
+        foreach (string component in new[] { "hosted_build_workspaces", "support", "first_party_auxiliary_stores" })
+        {
+            if (component == "support" && omitSupport) continue;
+            store.RecordComponent(subjectKey, Component(component, 1, 'a'), Baseline, entry.OperationId);
+        }
+        store.PrepareLocalDeletion(subjectKey, "subject-private", entry.OperationId!, Baseline);
+        return new CommunityAccountErasureCheckpoint(entry.OperationId!, subjectKey, entry.UserKeySha256!,
+            entry.AccountIncarnationKeySha256!, AccountErasureService.Hash(key, "community-fence-key"),
+            [AccountErasureService.Hash(key, "community-subject-fence", "SUBJECT-PRIVATE")], Component("community", 4, 'd'));
     }
 
     [Theory]

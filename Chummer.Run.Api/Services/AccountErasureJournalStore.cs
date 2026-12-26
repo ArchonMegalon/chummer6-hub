@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using System.Security.Cryptography;
 using System.Text;
 using Chummer.Run.Contracts.Privacy;
+using Chummer.Run.Api.Services.Community;
 using Microsoft.AspNetCore.DataProtection;
 
 namespace Chummer.Run.Api.Services;
@@ -39,6 +40,12 @@ public sealed record AccountErasureJournalEntry(
     public DateTimeOffset? HostedBuildAttemptedAtUtc { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? IdentityAttemptedAtUtc { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? IdentityReconciliationRequiredAtUtc { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? LocalDeletionPreparedAtUtc { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? LocalCleanupCompletedAtUtc { get; init; }
 }
 
 public sealed record PendingIdentityAccountErasure(
@@ -47,8 +54,8 @@ public sealed record PendingIdentityAccountErasure(
 
 /// <summary>
 /// Independent progress and audit journal for whole-account erasure. Completed rows retain only
-/// HMAC-derived identifiers, counts, and receipts. The raw Identity subject is data-protected only
-/// while Identity revocation is pending, then removed from the durable row.
+/// HMAC-derived identifiers, counts, and receipts. The raw Identity subject is data-protected
+/// while local confirmation or Identity revocation is pending, then removed on completion.
 /// </summary>
 public sealed class AccountErasureJournalStore
 {
@@ -88,6 +95,7 @@ public sealed class AccountErasureJournalStore
     }
 
     public string StoragePath => _storagePath;
+    internal Action<AccountErasureJournalEntry>? PersistenceFaultInjector { get; set; }
 
     public AccountErasureJournalEntry Begin(
         string subjectKeySha256,
@@ -202,6 +210,73 @@ public sealed class AccountErasureJournalStore
         }
     }
 
+    internal AccountErasureJournalEntry ReconcileConfirmedLocalDeletion(
+        CommunityAccountErasureCheckpoint checkpoint,
+        string subjectId,
+        DateTimeOffset now)
+    {
+        checkpoint.Validate();
+        string normalizedSubject = string.IsNullOrWhiteSpace(subjectId)
+            ? throw new ArgumentException("subjectId is required.", nameof(subjectId)) : subjectId.Trim();
+        if (!FixedDigestEquals(checkpoint.SubjectKeySha256, AccountErasureService.Hash(_hmacKey, "subject", normalizedSubject)))
+            throw new InvalidOperationException("Local erasure reconciliation subject binding is invalid.");
+        lock (_gate)
+        {
+            AccountErasureJournalEntry entry = RequireEntryLocked(checkpoint.SubjectKeySha256, checkpoint.OperationId);
+            if (!checkpoint.Matches(entry) || entry.Stage != AccountErasureJournalStage.Started
+                || !new[] { "hosted_build_workspaces", "support", "first_party_auxiliary_stores" }
+                    .All(name => entry.Components.Any(component => component.Component == name && component.Completed)))
+                throw new InvalidOperationException("Local erasure reconciliation requires the exact confirmed operation and prior receipts.");
+            AccountErasureComponentReceipt? existing = entry.Components.FirstOrDefault(component => component.Component == "community");
+            if (existing is not null && existing != checkpoint.Component)
+                throw new InvalidOperationException("Local erasure receipt conflicts with the durable checkpoint.");
+            entry = entry with
+            {
+                Components = existing is null ? [.. entry.Components, checkpoint.Component] : entry.Components,
+                Stage = AccountErasureJournalStage.IdentityPending,
+                PendingSubjectCiphertext = _protector.Protect(normalizedSubject),
+                UpdatedAtUtc = now,
+                IdentityRetryNotBeforeUtc = now.Add(InitialIdentityRecoveryDelay),
+                IdentityReconciliationRequiredAtUtc = now
+            };
+            SaveEntryLocked(entry);
+            return entry;
+        }
+    }
+
+    internal AccountErasureJournalEntry PrepareLocalDeletion(
+        string subjectKeySha256, string subjectId, string operationId, DateTimeOffset now)
+    {
+        if (!FixedDigestEquals(subjectKeySha256, AccountErasureService.Hash(_hmacKey, "subject", subjectId)))
+            throw new InvalidOperationException("Local erasure preparation subject binding is invalid.");
+        lock (_gate)
+        {
+            AccountErasureJournalEntry entry = RequireEntryLocked(subjectKeySha256, operationId);
+            if (entry.Stage != AccountErasureJournalStage.Started || entry.AccountIncarnationKeySha256 is null)
+                throw new InvalidOperationException("Local erasure preparation requires a bound started operation.");
+            if (entry.LocalDeletionPreparedAtUtc is not null) return entry;
+            entry = entry with
+            {
+                LocalDeletionPreparedAtUtc = now,
+                PendingSubjectCiphertext = _protector.Protect(subjectId),
+                IdentityRetryNotBeforeUtc = now.Add(InitialIdentityRecoveryDelay),
+                UpdatedAtUtc = now
+            };
+            SaveEntryLocked(entry);
+            return entry;
+        }
+    }
+
+    internal void RequireIdentityReconciliation(AccountErasureJournalEntry expected, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            AccountErasureJournalEntry entry = RequireEntryLocked(expected.SubjectKeySha256, expected.OperationId);
+            if (entry.Stage != AccountErasureJournalStage.IdentityPending || entry.IdentityReconciliationRequiredAtUtc is not null) return;
+            SaveEntryLocked(entry with { IdentityReconciliationRequiredAtUtc = now, UpdatedAtUtc = now });
+        }
+    }
+
     public AccountErasureJournalEntry Complete(
         string subjectKeySha256,
         AccountErasureComponentReceipt identityComponent,
@@ -257,6 +332,7 @@ public sealed class AccountErasureJournalStore
         {
             AccountErasureJournalEntry entry = RequireEntryLocked(subjectKeySha256, expectedOperationId);
             if (entry.OperationId is null || entry.AccountIncarnationKeySha256 is null
+                || entry.IdentityReconciliationRequiredAtUtc is not null
                 || entry.Stage != (identity ? AccountErasureJournalStage.IdentityPending : AccountErasureJournalStage.Started)
                 || (identity ? entry.IdentityAttemptedAtUtc : entry.HostedBuildAttemptedAtUtc) is not null)
                 throw new InvalidOperationException("External erasure cannot be replayed without an incarnation-bound provider contract.");
@@ -275,8 +351,11 @@ public sealed class AccountErasureJournalStore
     {
         lock (_gate)
         {
+            // A prepared local delete is queued for checkpoint reconciliation,
+            // not for dispatch. Intent by itself never authorizes recovery deletion.
             return _entries.Values
-                .Where(entry => entry.Stage == AccountErasureJournalStage.IdentityPending
+                .Where(entry => (entry.Stage == AccountErasureJournalStage.IdentityPending
+                                || (entry.Stage == AccountErasureJournalStage.Started && entry.LocalDeletionPreparedAtUtc is not null))
                                 && entry.IdentityRetryNotBeforeUtc <= now
                                 && !string.IsNullOrWhiteSpace(entry.PendingSubjectCiphertext))
                 .OrderBy(static entry => entry.StartedAtUtc)
@@ -294,7 +373,8 @@ public sealed class AccountErasureJournalStore
             AccountErasureJournalEntry? entry = _entries.GetValueOrDefault(subjectKeySha256);
             // The legacy worker's subject-only fallback cannot delay a new
             // operation on behalf of an old queued snapshot.
-            if (entry is null || entry.Stage != AccountErasureJournalStage.IdentityPending
+            if (entry is null || (entry.Stage != AccountErasureJournalStage.IdentityPending
+                    && !(entry.Stage == AccountErasureJournalStage.Started && entry.LocalDeletionPreparedAtUtc is not null))
                 || !string.Equals(entry.OperationId, expectedOperationId, StringComparison.Ordinal))
             {
                 return;
@@ -304,6 +384,8 @@ public sealed class AccountErasureJournalStore
             double delayMinutes = Math.Min(60, Math.Pow(2, Math.Min(attempts, 6)));
             SaveEntryLocked(entry with
             {
+                IdentityReconciliationRequiredAtUtc = entry.Stage == AccountErasureJournalStage.IdentityPending
+                    ? entry.IdentityReconciliationRequiredAtUtc ?? now : entry.IdentityReconciliationRequiredAtUtc,
                 IdentityRecoveryAttempts = attempts,
                 IdentityRetryNotBeforeUtc = now.AddMinutes(delayMinutes),
                 UpdatedAtUtc = now
@@ -319,12 +401,47 @@ public sealed class AccountErasureJournalStore
         }
     }
 
+    internal IReadOnlyList<AccountErasureJournalEntry> GetCompletedAwaitingLocalCleanup()
+    {
+        lock (_gate)
+        {
+            return _entries.Values
+                .Where(entry => entry.Stage == AccountErasureJournalStage.Completed
+                                && entry.LocalCleanupCompletedAtUtc is null)
+                .OrderBy(static entry => entry.CompletedAtUtc)
+                .ToArray();
+        }
+    }
+
+    internal void ConfirmCompletedLocalCleanup(AccountErasureJournalEntry expected, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            AccountErasureJournalEntry entry = RequireEntryLocked(expected.SubjectKeySha256, expected.OperationId);
+            if (!SameCompletion(entry, expected))
+                throw new InvalidOperationException("Completed erasure changed before local cleanup confirmation.");
+            if (entry.LocalCleanupCompletedAtUtc is not null) return;
+            SaveEntryLocked(entry with { LocalCleanupCompletedAtUtc = now });
+        }
+    }
+
+    internal static bool SameCompletion(AccountErasureJournalEntry current, AccountErasureJournalEntry expected)
+        => current.Stage == AccountErasureJournalStage.Completed
+           && expected.Stage == AccountErasureJournalStage.Completed
+           && current.SubjectKeySha256 == expected.SubjectKeySha256
+           && current.OperationId == expected.OperationId
+           && current.UserKeySha256 == expected.UserKeySha256
+           && current.AccountIncarnationKeySha256 == expected.AccountIncarnationKeySha256
+           && current.CompletedAtUtc == expected.CompletedAtUtc
+           && current.ReceiptSha256 == expected.ReceiptSha256;
+
     public int PruneExpired(DateTimeOffset now)
     {
         lock (_gate)
         {
             AccountErasureJournalEntry[] expired = _entries.Values
                 .Where(entry => entry.Stage == AccountErasureJournalStage.Completed
+                                && entry.LocalCleanupCompletedAtUtc is not null
                                 && entry.RetainUntilUtc <= now)
                 .ToArray();
             foreach (AccountErasureJournalEntry entry in expired)
@@ -452,7 +569,11 @@ public sealed class AccountErasureJournalStore
     {
         AccountErasureJournalEntry previous = _entries[entry.SubjectKeySha256];
         _entries[entry.SubjectKeySha256] = entry;
-        try { PersistLocked(); }
+        try
+        {
+            PersistenceFaultInjector?.Invoke(entry);
+            PersistLocked();
+        }
         catch
         {
             _entries[entry.SubjectKeySha256] = previous;
@@ -503,7 +624,7 @@ public sealed class AccountErasureJournalStore
         return resolved;
     }
 
-    private static byte[] ResolveHmacKey(IConfiguration configuration)
+    internal static byte[] ResolveHmacKey(IConfiguration configuration)
     {
         string? configured = configuration[HmacKeyConfig];
         if (string.IsNullOrWhiteSpace(configured))
@@ -581,9 +702,13 @@ public sealed class AccountErasureJournalStore
 
         bool completed = entry.Stage == AccountErasureJournalStage.Completed;
         if (completed != (entry.CompletedAtUtc is not null && entry.ReceiptSha256 is not null)
+            || (!completed && entry.LocalCleanupCompletedAtUtc is not null)
             || (completed && entry.PendingSubjectCiphertext is not null)
             || (entry.Stage == AccountErasureJournalStage.IdentityPending
-                && string.IsNullOrWhiteSpace(entry.PendingSubjectCiphertext)))
+                && string.IsNullOrWhiteSpace(entry.PendingSubjectCiphertext))
+            || (!completed && entry.LocalDeletionPreparedAtUtc is not null
+                && (entry.OperationId is null || entry.AccountIncarnationKeySha256 is null
+                    || string.IsNullOrWhiteSpace(entry.PendingSubjectCiphertext))))
         {
             throw new InvalidDataException("Account-erasure journal state is inconsistent.");
         }

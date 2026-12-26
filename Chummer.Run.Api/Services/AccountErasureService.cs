@@ -71,9 +71,16 @@ public sealed class AccountErasureService : IAccountErasureService
             // A subject-only command cannot distinguish a retry from a new Identity
             // incarnation, even when no Hub profile has been recreated yet.
             if (previous?.Stage == AccountErasureJournalStage.Completed)
+            {
+                _community.ReleaseCompletedFence(previous);
                 throw Conflict("A completed erasure cannot authorize another subject-only request. An incarnation-bound erasure contract is required.");
+            }
             if (previous?.Stage == AccountErasureJournalStage.IdentityPending)
                 throw Conflict("Pending Identity erasure requires an incarnation-bound provider contract before recovery.");
+
+            if (previous is not null && _community.WithConfirmedLocalDeletion(previous, checkpoint =>
+                    _journal.ReconcileConfirmedLocalDeletion(checkpoint, normalizedSubject, _timeProvider.GetUtcNow())))
+                throw Conflict("Confirmed local deletion was reconciled. Identity erasure requires an incarnation-bound provider contract before recovery.");
 
             HubUserDto? account = previous is null
                 ? _accounts.GetAccountForNewErasure(normalizedSubject)
@@ -141,19 +148,16 @@ public sealed class AccountErasureService : IAccountErasureService
                                 .Select(static pair => $"{pair.Key}:{pair.Value}")))),
                     _timeProvider.GetUtcNow(), journalEntry.OperationId);
 
-                CommunityAccountErasureResult community = _community.Erase(normalizedSubject, account.UserId);
+                // Queue only local reconciliation before the commit. Recovery
+                // still needs the atomic Community checkpoint, never this intent alone.
+                journalEntry = _journal.PrepareLocalDeletion(
+                    subjectKey, normalizedSubject, journalEntry.OperationId!, _timeProvider.GetUtcNow());
+                CommunityAccountErasureCheckpoint checkpoint = _community.EraseForOperation(
+                    normalizedSubject, account, journalEntry, community =>
+                        CreateCommunityReceipt(community, hmacKey));
                 journalEntry = _journal.RecordComponent(
                     subjectKey,
-                    new AccountErasureComponentReceipt(
-                        Component: "community",
-                        Completed: true,
-                        RecordsRemoved: community.RecordsRemoved,
-                        ReceiptSha256: Hash(
-                            hmacKey,
-                            "community",
-                            community.RecordsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                            community.OwnedGroupsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                            community.PlayAuthorizationRecordsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+                    checkpoint.Component,
                     _timeProvider.GetUtcNow(), journalEntry.OperationId);
 
                 journalEntry = _journal.MarkIdentityPending(
@@ -184,10 +188,24 @@ public sealed class AccountErasureService : IAccountErasureService
 
             AccountErasureJournalEntry? current = _journal.Find(subjectKey);
             if (pending.Entry.OperationId is null || current is null || current.OperationId != pending.Entry.OperationId
-                || pending.Entry.Stage != AccountErasureJournalStage.IdentityPending)
+                || (pending.Entry.Stage != AccountErasureJournalStage.IdentityPending
+                    && !(pending.Entry.Stage == AccountErasureJournalStage.Started && pending.Entry.LocalDeletionPreparedAtUtc is not null)))
                 throw Conflict("The queued erasure operation is missing, legacy, or superseded.");
             if (current.Stage == AccountErasureJournalStage.Completed)
+            {
+                _community.ReleaseCompletedFence(current);
                 return Task.CompletedTask;
+            }
+            if (current.Stage == AccountErasureJournalStage.Started)
+            {
+                if (current.LocalDeletionPreparedAtUtc is null)
+                    throw Conflict("Local erasure has no durable preparation.");
+                if (_community.WithConfirmedLocalDeletion(current, checkpoint =>
+                        _journal.ReconcileConfirmedLocalDeletion(checkpoint, pending.SubjectId, _timeProvider.GetUtcNow())))
+                    throw Conflict("Confirmed local deletion was reconciled. Identity erasure requires an incarnation-bound provider contract before recovery.");
+                _journal.DelayIdentityRecovery(subjectKey, _timeProvider.GetUtcNow(), current.OperationId);
+                throw Conflict("Local deletion is not confirmed; recovery cannot erase an account from intent alone.");
+            }
 
             // Even an unattempted Hub operation cannot establish that Identity
             // has not independently removed and recreated this deterministic ID.
@@ -202,6 +220,17 @@ public sealed class AccountErasureService : IAccountErasureService
         }
     }
 
+    internal void RecoverCompletedLocalCleanup(AccountErasureJournalEntry expected)
+    {
+        AccountErasureJournalEntry? current = _journal.Find(expected.SubjectKeySha256);
+        if (current is null || !AccountErasureJournalStore.SameCompletion(current, expected))
+            throw Conflict("The completed erasure operation is missing or superseded.");
+        // This path uses no raw subject and never dispatches remote deletion or
+        // removes account data. A failed acknowledgment leaves cleanup retryable.
+        _community.ReleaseCompletedFence(current);
+        _journal.ConfirmCompletedLocalCleanup(current, _timeProvider.GetUtcNow());
+    }
+
     private async Task<CurrentAccountErasureResponse> DispatchIdentityAsync(
         AccountErasureJournalEntry entry,
         string subjectId,
@@ -211,16 +240,24 @@ public sealed class AccountErasureService : IAccountErasureService
         if (entry.OperationId is null || entry.AccountIncarnationKeySha256 is null
             || entry.Stage != AccountErasureJournalStage.IdentityPending)
             throw Conflict("The pending Identity erasure has no reliable incarnation binding.");
-        if (_accounts.GetBySubject(subjectId) is not null)
-            throw Conflict("A live account now uses the pending erasure subject.");
-        if (entry.IdentityAttemptedAtUtc is not null)
+        if (entry.IdentityAttemptedAtUtc is not null || entry.IdentityReconciliationRequiredAtUtc is not null)
             throw Conflict("Identity erasure has an unknown outcome and cannot be replayed by subject.");
 
-        entry = _journal.MarkExternalAttempt(
-            entry.SubjectKeySha256, entry.OperationId, identity: true, _timeProvider.GetUtcNow());
-        IdentitySubjectErasureResponse identity =
-            await _identity.EraseSubjectAsync(subjectId, cancellationToken);
-        return CompleteIdentity(entry, identity, hmacKey);
+        if (!_community.WithConfirmedLocalDeletion(entry, _ => entry = _journal.MarkExternalAttempt(
+                entry.SubjectKeySha256, entry.OperationId!, identity: true, _timeProvider.GetUtcNow())))
+            throw Conflict("Identity dispatch requires the operation's durable local erasure fence.");
+        try
+        {
+            IdentitySubjectErasureResponse identity = await _identity.EraseSubjectAsync(subjectId, cancellationToken);
+            return CompleteIdentity(entry, identity, hmacKey);
+        }
+        catch
+        {
+            // A timeout, cancellation or failed receipt write cannot prove that
+            // Identity did not commit. Retain the fence and never replay by subject.
+            _journal.RequireIdentityReconciliation(entry, _timeProvider.GetUtcNow());
+            throw;
+        }
     }
 
     private static HubRequestAuthException Conflict(string detail)
@@ -259,6 +296,7 @@ public sealed class AccountErasureService : IAccountErasureService
             erasedAtUtc,
             receiptSha256,
             journalEntry.OperationId);
+        RecoverCompletedLocalCleanup(completed);
         return ToResponse(completed);
     }
 
@@ -312,7 +350,14 @@ public sealed class AccountErasureService : IAccountErasureService
         return key;
     }
 
-    private static string Hash(byte[] key, params string[] parts)
+    private static AccountErasureComponentReceipt CreateCommunityReceipt(CommunityAccountErasureResult community, byte[] key)
+        => new("community", true, community.RecordsRemoved,
+            Hash(key, "community",
+                community.RecordsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                community.OwnedGroupsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                community.PlayAuthorizationRecordsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+
+    internal static string Hash(byte[] key, params string[] parts)
     {
         string value = "chummer.account-erasure.v1\0" + string.Join('\0', parts);
         byte[] bytes = Encoding.UTF8.GetBytes(value);
