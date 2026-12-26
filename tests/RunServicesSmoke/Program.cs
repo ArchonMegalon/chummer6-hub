@@ -1085,7 +1085,8 @@ async Task VerifyHubCommunitySecurityAndDurabilityAsync()
         CancellationToken.None);
     var unavailableRecoveryStartProblem = unavailableRecoveryStart.Result as ObjectResult;
     Assert(unavailableRecoveryStartProblem?.StatusCode == StatusCodes.Status503ServiceUnavailable, "recovery email start should report browser-auth outages as 503 instead of conflict.");
-    Assert(identityLinks.FindLinkedIdentity("email", "recovery@example.invalid") is null, "failed recovery email starts should not leave behind a pending local email link.");
+    using (store.Enter())
+        Assert(!store.LinkedIdentities.Any(link => link.Provider == "email" && link.ProviderSubject == "recovery@example.invalid"), "failed recovery email starts should not leave behind a pending local email link.");
 
     var unavailableIdentityClient = new HubIdentityClient(new HttpClient(new StubHttpMessageHandler(_ =>
         new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)

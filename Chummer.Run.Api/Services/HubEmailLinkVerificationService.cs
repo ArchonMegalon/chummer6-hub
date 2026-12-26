@@ -9,7 +9,8 @@ public sealed record HubEmailLinkVerificationPayload(
     string AccountSubjectId,
     string Email,
     string NextPath,
-    DateTimeOffset ExpiresAtUtc);
+    DateTimeOffset ExpiresAtUtc,
+    string IdentityLinkId);
 
 public sealed class HubEmailLinkVerificationService
 {
@@ -20,13 +21,14 @@ public sealed class HubEmailLinkVerificationService
         _protector = dataProtectionProvider.CreateProtector("chummer.hub.email-link");
     }
 
-    public string CreateVerificationToken(string accountSubjectId, string email, string nextPath)
+    public string CreateVerificationToken(string accountSubjectId, string email, string nextPath, string identityLinkId)
     {
         var payload = new HubEmailLinkVerificationPayload(
             AccountSubjectId: accountSubjectId.Trim(),
             Email: email.Trim().ToLowerInvariant(),
             NextPath: HubBrowserAuthService.SanitizeNextPath(nextPath),
-            ExpiresAtUtc: DateTimeOffset.UtcNow.AddMinutes(20));
+            ExpiresAtUtc: DateTimeOffset.UtcNow.AddMinutes(20),
+            IdentityLinkId: identityLinkId);
         return _protector.Protect(JsonSerializer.Serialize(payload));
     }
 
@@ -41,7 +43,7 @@ public sealed class HubEmailLinkVerificationService
         {
             var payload = JsonSerializer.Deserialize<HubEmailLinkVerificationPayload>(_protector.Unprotect(token))
                 ?? throw new InvalidOperationException("Email verification token payload was empty.");
-            if (payload.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+            if (payload.ExpiresAtUtc <= DateTimeOffset.UtcNow || string.IsNullOrWhiteSpace(payload.IdentityLinkId))
             {
                 throw new InvalidOperationException("Email verification token expired.");
             }

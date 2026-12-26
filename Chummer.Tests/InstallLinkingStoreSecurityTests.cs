@@ -405,6 +405,211 @@ public sealed class InstallLinkingStoreSecurityTests
         }
     }
 
+    [Theory]
+    [InlineData(InstallLinkingStore.MaxInstallations - 1)]
+    [InlineData(InstallLinkingStore.MaxInstallations)]
+    public void Active_installations_survive_save_and_reopen_at_the_capacity_boundary(int count)
+    {
+        using StoreFixture fixture = new();
+        IDataProtectionProvider provider = fixture.CreateProvider("installation-boundary-keys");
+        using InstallLinkingStore store = fixture.CreateStore(provider);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        ClaimedInstallationDto[] installations = Enumerable.Range(0, count)
+            .Select(index => CreateInstallation($"active-{index:D4}", now))
+            .ToArray();
+        lock (store.Gate)
+        {
+            foreach (ClaimedInstallationDto installation in installations)
+            {
+                store.InstallationsById.Add(installation.InstallationId, installation);
+            }
+            store.PersistLocked();
+            Assert.Equal(count, store.InstallationsById.Count);
+        }
+
+        store.Dispose();
+        using InstallLinkingStore reopened = fixture.CreateStore(provider);
+        Assert.True(reopened.IsHealthy);
+        Assert.Equal(count, reopened.InstallationsById.Count);
+        Assert.All(installations, item => Assert.Equal(item, reopened.InstallationsById[item.InstallationId]));
+    }
+
+    [Fact]
+    public void Installation_retention_prunes_disposable_rows_before_older_live_linked_or_referenced_rows()
+    {
+        using StoreFixture fixture = new();
+        IDataProtectionProvider provider = fixture.CreateProvider("installation-retention-keys");
+        using InstallLinkingStore store = fixture.CreateStore(provider);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        DateTimeOffset old = now.AddDays(-60);
+        ClaimedInstallationDto[] protectedInstallations =
+        [
+            CreateInstallation("active", old),
+            CreateInstallation("user-linked", old, ClaimedInstallationStates.Revoked) with { UserId = "owner-user" },
+            CreateInstallation("subject-linked", old, ClaimedInstallationStates.Revoked) with { SubjectId = "owner-subject" },
+            CreateInstallation("grant-bound", old, ClaimedInstallationStates.Revoked),
+            CreateInstallation("ticket-bound", old, ClaimedInstallationStates.Revoked),
+            CreateInstallation("callback-bound", old, ClaimedInstallationStates.Revoked),
+            CreateInstallation("rook-pinned", old, ClaimedInstallationStates.Revoked),
+            CreateInstallation("ticket-linked", old, ClaimedInstallationStates.Revoked) with { ClaimTicketId = "FORWARD-TICKET" }
+        ];
+        InstallationGrantDto grant = CreateGrant(string.Empty) with
+        {
+            InstallationId = "GRANT-BOUND",
+            Status = InstallationGrantStates.Expired,
+            IssuedAtUtc = now.AddDays(-2),
+            ExpiresAtUtc = now.AddDays(-1)
+        };
+        InstallationGrantDto pinnedGrant = CreateGrant(string.Empty) with
+        {
+            GrantId = "rook-grant",
+            InstallationId = "rook-pinned",
+            Status = InstallationGrantStates.Revoked,
+            IssuedAtUtc = now.AddMinutes(-5),
+            ExpiresAtUtc = now.AddMinutes(10)
+        };
+        var consent = new InstallLinkingRookReadConsent(
+            ConsentId: new string('a', 64),
+            Version: 2,
+            UserId: pinnedGrant.UserId!,
+            SubjectId: pinnedGrant.SubjectId!,
+            InstallationId: pinnedGrant.InstallationId,
+            GrantId: pinnedGrant.GrantId,
+            WorkspaceId: "retention-workspace",
+            RemoteRevision: 1,
+            ServerToken: new string('b', 64),
+            ContinuationDigest: new string('c', 64),
+            Purpose: InstallLinkingRookReadConsent.RequiredPurpose,
+            IssuedAtUtc: now.AddMinutes(-2),
+            ExpiresAtUtc: now.AddMinutes(5),
+            RevokedAtUtc: now.AddMinutes(-1));
+
+        lock (store.Gate)
+        {
+            foreach (ClaimedInstallationDto installation in protectedInstallations)
+            {
+                store.InstallationsById.Add(installation.InstallationId, installation);
+            }
+            for (int index = 0; index < InstallLinkingStore.MaxInstallations; index++)
+            {
+                ClaimedInstallationDto disposable = CreateInstallation(
+                    $"disposable-{index:D4}", now.AddSeconds(index), ClaimedInstallationStates.Revoked);
+                store.InstallationsById.Add(disposable.InstallationId, disposable);
+            }
+            store.GrantsById.Add(grant.GrantId, grant);
+            store.GrantsById.Add(pinnedGrant.GrantId, pinnedGrant);
+            store.GrantTransportAuthoritiesByGrantId.Add(pinnedGrant.GrantId,
+                new InstallationGrantTransportAuthority(pinnedGrant.GrantId, InstallationGrantTransports.AndroidLinkedV2));
+            store.RookReadConsentsById.Add(consent.ConsentId, consent);
+            store.ClaimTicketsById.Add("bound-ticket", CreateTicket("bound-ticket", now) with { InstallationId = "TICKET-BOUND" });
+            store.ClaimTicketsById.Add("forward-ticket", CreateTicket("forward-ticket", now));
+            store.BrowserCallbacksById.Add("bound-callback", CreateCallback("bound-callback", "CALLBACK-BOUND", now));
+            store.BrowserCallbacksById.Add("expired-callback", CreateCallback("expired-callback", "disposable-0000", now.AddDays(-8)));
+            store.PersistLocked();
+        }
+
+        Assert.Equal(InstallLinkingStore.MaxInstallations, store.InstallationsById.Count);
+        Assert.All(protectedInstallations, item => Assert.Equal(item, store.InstallationsById[item.InstallationId]));
+        for (int index = 0; index < InstallLinkingStore.MaxInstallations; index++)
+        {
+            Assert.Equal(index >= protectedInstallations.Length, store.InstallationsById.ContainsKey($"disposable-{index:D4}"));
+        }
+
+        store.Dispose();
+        using InstallLinkingStore reopened = fixture.CreateStore(provider);
+        Assert.Equal(InstallLinkingStore.MaxInstallations, reopened.InstallationsById.Count);
+        Assert.All(protectedInstallations, item => Assert.Equal(item, reopened.InstallationsById[item.InstallationId]));
+        Assert.Equal(consent, Assert.Single(reopened.RookReadConsentsById.Values));
+        Assert.Equal("CALLBACK-BOUND", Assert.Single(reopened.BrowserCallbacksById.Values).InstallationId);
+        Assert.Equal(2, reopened.GrantsById.Count);
+        Assert.Equal(2, reopened.ClaimTicketsById.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Installation_overflow_rolls_back_all_mutations_and_preserves_the_committed_state_on_reopen(bool newest)
+    {
+        using StoreFixture fixture = new();
+        IDataProtectionProvider provider = fixture.CreateProvider("installation-overflow-keys");
+        using InstallLinkingStore store = fixture.CreateStore(provider);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        lock (store.Gate)
+        {
+            for (int index = 0; index < InstallLinkingStore.MaxInstallations; index++)
+            {
+                ClaimedInstallationDto installation = CreateInstallation($"committed-{index:D4}", now);
+                store.InstallationsById.Add(installation.InstallationId, installation);
+            }
+            store.PersistLocked();
+        }
+        byte[] committedBytes = File.ReadAllBytes(fixture.StorePath);
+        byte[] committedFloor = File.ReadAllBytes($"{fixture.StorePath}.floor");
+        lock (store.Gate)
+        {
+            store.InstallationsById.Add("overflow", CreateInstallation("overflow", now.AddDays(newest ? 1 : -1)));
+            store.InstallationsById["committed-0000"] = store.InstallationsById["committed-0000"] with { UserId = "uncommitted" };
+            store.BrowserCallbacksById.Add("overflow-callback", CreateCallback("overflow-callback", "overflow", now));
+
+            Assert.Throws<InvalidDataException>(() => store.PersistLocked());
+            Assert.Equal(InstallLinkingStore.MaxInstallations, store.InstallationsById.Count);
+            Assert.False(store.InstallationsById.ContainsKey("overflow"));
+            Assert.Null(store.InstallationsById["committed-0000"].UserId);
+            Assert.Empty(store.BrowserCallbacksById);
+            Assert.False(store.IsHealthy);
+            Assert.Throws<InvalidOperationException>(() => store.PersistLocked());
+        }
+        Assert.Equal(committedBytes, File.ReadAllBytes(fixture.StorePath));
+        Assert.Equal(committedFloor, File.ReadAllBytes($"{fixture.StorePath}.floor"));
+
+        store.Dispose();
+        using InstallLinkingStore reopened = fixture.CreateStore(provider);
+        Assert.True(reopened.IsHealthy);
+        Assert.Equal(InstallLinkingStore.MaxInstallations, reopened.InstallationsById.Count);
+        Assert.False(reopened.InstallationsById.ContainsKey("overflow"));
+        Assert.Null(reopened.InstallationsById["committed-0000"].UserId);
+        Assert.Empty(reopened.BrowserCallbacksById);
+        Assert.Equal(committedBytes, File.ReadAllBytes(fixture.StorePath));
+        Assert.Equal(committedFloor, File.ReadAllBytes($"{fixture.StorePath}.floor"));
+    }
+
+    [Theory]
+    [InlineData(ClaimedInstallationStates.Active)]
+    [InlineData(ClaimedInstallationStates.Revoked)]
+    public void Restore_rejects_an_oversized_installation_snapshot_without_pruning_or_rewriting_it(string status)
+    {
+        using StoreFixture fixture = new();
+        IDataProtectionProvider provider = fixture.CreateProvider("installation-restore-overflow-keys");
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var snapshot = new InstallLinkingStoreSnapshot([], [], [],
+            Enumerable.Range(0, InstallLinkingStore.MaxInstallations + 1)
+                .Select(index => CreateInstallation($"oversized-{index:D4}", now, status))
+                .ToArray(), []);
+        byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        string payload = provider.CreateProtector(InstallLinkingStore.DataProtectionPurpose)
+            .Protect(Convert.ToBase64String(snapshotBytes));
+        byte[] source = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            format = InstallLinkingStore.EnvelopeFormat,
+            version = InstallLinkingStore.EnvelopeVersion,
+            generation = 1,
+            protectedPayload = payload
+        });
+        File.WriteAllBytes(fixture.StorePath, source);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(fixture.StorePath, OwnerFileMode);
+        }
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            InvalidOperationException failure = Assert.Throws<InvalidOperationException>(() => fixture.CreateStore(provider));
+            Assert.Equal(FailClosedMessage, failure.Message);
+            Assert.Equal(source, File.ReadAllBytes(fixture.StorePath));
+            Assert.False(File.Exists($"{fixture.StorePath}.floor"));
+        }
+    }
+
     [Fact]
     public void Store_rejects_a_symbolic_link_target()
     {
@@ -423,6 +628,67 @@ public sealed class InstallLinkingStoreSecurityTests
 
         Assert.Equal("Install-linking durable state path cannot contain links.", failure.Message);
     }
+
+    private static ClaimedInstallationDto CreateInstallation(
+        string id,
+        DateTimeOffset updatedAt,
+        string status = ClaimedInstallationStates.Active)
+        => new(
+            InstallationId: id,
+            ArtifactId: "retention-artifact",
+            Channel: "preview",
+            Version: "0.1.0",
+            InstallAccessClass: "public",
+            Status: status,
+            CreatedAtUtc: updatedAt,
+            UpdatedAtUtc: updatedAt,
+            UserId: null,
+            SubjectId: null,
+            PublicKey: null,
+            ClaimTicketId: null,
+            HeadId: "desktop",
+            Platform: "windows",
+            Arch: "x64",
+            HostLabel: null,
+            GrantId: null);
+
+    private static InstallClaimTicketDto CreateTicket(string id, DateTimeOffset now)
+        => new(
+            TicketId: id,
+            ClaimCode: string.Empty,
+            ArtifactId: "retention-artifact",
+            ArtifactLabel: "Windows",
+            Channel: "preview",
+            Version: "0.1.0",
+            InstallAccessClass: "public",
+            Status: InstallClaimTicketStates.Redeemed,
+            CreatedAtUtc: now.AddMinutes(-1),
+            ExpiresAtUtc: now.AddMinutes(10),
+            UserId: null,
+            SubjectId: null,
+            GenerationId: null,
+            ArtifactSha256: null);
+
+    private static InstallBrowserCallbackDto CreateCallback(string id, string installationId, DateTimeOffset now)
+        => new(
+            CallbackId: id,
+            CallbackCode: "retention-callback-code",
+            InstallationId: installationId,
+            ArtifactId: "retention-artifact",
+            Channel: "preview",
+            Version: "0.1.0",
+            InstallAccessClass: "public",
+            Status: InstallBrowserCallbackStates.Pending,
+            CreatedAtUtc: now,
+            ExpiresAtUtc: now.AddHours(1),
+            UserId: null,
+            SubjectId: null,
+            PublicKey: null,
+            HeadId: "desktop",
+            Platform: "windows",
+            Arch: "x64",
+            HostLabel: null,
+            CallbackUri: "chummer://install-link");
 
     private static InstallationGrantDto CreateGrant(string accessToken)
     {

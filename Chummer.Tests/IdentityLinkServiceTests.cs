@@ -9,6 +9,125 @@ namespace Chummer.Tests;
 
 public sealed class IdentityLinkServiceTests
 {
+    [Theory]
+    [InlineData("pending_verification", false)]
+    [InlineData("pending_verification", true)]
+    [InlineData("revoked", true)]
+    [InlineData("REVOKED", true)]
+    [InlineData("verified", false)]
+    public void EmailOwnershipLookupSkipsUnverifiedAndRevokedLinks(string status, bool hasVerificationTime)
+    {
+        using EmailFixture fixture = new();
+        LinkedIdentityDto unowned = fixture.Links.LinkEmail(new("subject.pending", "runner@example.com"));
+        fixture.SetState(unowned, status, hasVerificationTime);
+
+        Assert.Null(fixture.Links.FindLinkedIdentity("email", " RUNNER@example.com "));
+        Assert.Null(fixture.Links.FindLinkedIdentityForUser(unowned.UserId, "EMAIL"));
+
+        LinkedIdentityDto owner = fixture.Links.LinkEmail(new("subject.owner", "runner@example.com"));
+        owner = fixture.Links.ConfirmIdentityLink(new("subject.owner", owner.IdentityLinkId));
+
+        Assert.Equal(owner.IdentityLinkId, fixture.Links.FindLinkedIdentity("EMAIL", "runner@example.com")?.IdentityLinkId);
+        Assert.Equal(owner.IdentityLinkId, fixture.Links.FindLinkedIdentityForUser(owner.UserId, "email")?.IdentityLinkId);
+    }
+
+    [Fact]
+    public void EmailLookupForUserSkipsPendingAddressBeforeVerifiedAddress()
+    {
+        using EmailFixture fixture = new();
+        fixture.Links.LinkEmail(new("subject.owner", "pending@example.com"));
+        LinkedIdentityDto owner = fixture.Links.LinkEmail(new("subject.owner", "verified@example.com"));
+        fixture.Links.ConfirmIdentityLink(new("subject.owner", owner.IdentityLinkId));
+
+        Assert.Equal(owner.IdentityLinkId, fixture.Links.FindLinkedIdentityForUser(owner.UserId, "email")?.IdentityLinkId);
+    }
+
+    [Fact]
+    public async Task CompetingEmailConfirmationsPersistOnlyOneOwner()
+    {
+        using EmailFixture fixture = new();
+        LinkedIdentityDto first = fixture.Links.LinkEmail(new("subject.first", "runner@example.com"));
+        LinkedIdentityDto second = fixture.Links.LinkEmail(new("subject.second", "RUNNER@example.com"));
+
+        Exception?[] outcomes = await Task.WhenAll(
+            Task.Run(() => Record.Exception(() => fixture.Links.ConfirmIdentityLink(new("subject.first", first.IdentityLinkId)))),
+            Task.Run(() => Record.Exception(() => fixture.Links.ConfirmIdentityLink(new("subject.second", second.IdentityLinkId)))));
+
+        Assert.Single(outcomes, outcome => outcome is null);
+        Assert.IsType<InvalidOperationException>(Assert.Single(outcomes, outcome => outcome is not null));
+        using CommunityStore reloaded = new(BuildConfiguration(fixture.Root), NullLogger<CommunityStore>.Instance);
+        LinkedIdentityDto verified = Assert.Single(reloaded.LinkedIdentities, link => link.Status == "verified");
+        Assert.NotNull(verified.VerifiedAtUtc);
+        Assert.Null(Assert.Single(reloaded.LinkedIdentities, link => link.Status == "pending_verification").VerifiedAtUtc);
+        Assert.Equal(verified.IdentityLinkId, fixture.Links.FindLinkedIdentity("email", "runner@example.com")?.IdentityLinkId);
+    }
+
+    [Fact]
+    public void EmailConfirmationRemainsBoundToAccountAndLinkId()
+    {
+        using EmailFixture fixture = new();
+        LinkedIdentityDto pending = fixture.Links.LinkEmail(new("subject.owner", "runner@example.com"));
+
+        Assert.Throws<KeyNotFoundException>(() => fixture.Links.ConfirmIdentityLink(new("subject.other", pending.IdentityLinkId)));
+        Assert.Throws<InvalidOperationException>(() => fixture.Links.ConfirmEmailLink("subject.other", "runner@example.com", pending.IdentityLinkId));
+        Assert.Throws<InvalidOperationException>(() => fixture.Links.ConfirmEmailLink("subject.owner", "different@example.com", pending.IdentityLinkId));
+        Assert.Equal(pending, Assert.Single(fixture.Store.LinkedIdentities));
+
+        LinkedIdentityDto verified = fixture.Links.ConfirmEmailLink("subject.owner", " RUNNER@example.com ", pending.IdentityLinkId);
+        Assert.Equal(pending.IdentityLinkId, verified.IdentityLinkId);
+        Assert.Equal("verified", verified.Status);
+    }
+
+    [Fact]
+    public void RelinkingRevokedEmailRequiresFreshLinkAndCannotConfirmOldId()
+    {
+        using EmailFixture fixture = new();
+        LinkedIdentityDto old = fixture.Links.LinkEmail(new("subject.owner", "runner@example.com"));
+        fixture.SetState(old, "revoked", hasVerificationTime: true);
+
+        Assert.Throws<InvalidOperationException>(() => fixture.Links.ConfirmIdentityLink(new("subject.owner", old.IdentityLinkId)));
+        Assert.Throws<InvalidOperationException>(() => fixture.Links.ConfirmEmailLink("subject.owner", "runner@example.com", old.IdentityLinkId));
+        LinkedIdentityDto fresh = fixture.Links.LinkEmail(new("subject.owner", "runner@example.com"));
+        Assert.NotEqual(old.IdentityLinkId, fresh.IdentityLinkId);
+        Assert.Equal("pending_verification", fresh.Status);
+        Assert.Null(fresh.VerifiedAtUtc);
+        Assert.Null(fixture.Links.FindLinkedIdentity("email", "runner@example.com"));
+        Assert.Throws<InvalidOperationException>(() => fixture.Links.ConfirmIdentityLink(new("subject.owner", old.IdentityLinkId)));
+
+        fixture.Links.ConfirmIdentityLink(new("subject.owner", fresh.IdentityLinkId));
+        Assert.Equal("revoked", fixture.Store.LinkedIdentities.Single(link => link.IdentityLinkId == old.IdentityLinkId).Status);
+        Assert.Equal(fresh.IdentityLinkId, fixture.Links.FindLinkedIdentity("email", "runner@example.com")?.IdentityLinkId);
+    }
+
+    [Fact]
+    public void RelinkingVerifiedEmailPreservesOwnershipAndVerificationTime()
+    {
+        using EmailFixture fixture = new();
+        LinkedIdentityDto link = fixture.Links.LinkEmail(new("subject.owner", "runner@example.com"));
+        LinkedIdentityDto verified = fixture.Links.ConfirmIdentityLink(new("subject.owner", link.IdentityLinkId));
+
+        LinkedIdentityDto repeated = fixture.Links.LinkEmail(new("subject.owner", "RUNNER@example.com", MakePrimary: true));
+
+        Assert.Equal(verified.IdentityLinkId, repeated.IdentityLinkId);
+        Assert.Equal(verified.VerifiedAtUtc, repeated.VerifiedAtUtc);
+        Assert.Equal("verified", repeated.Status);
+        Assert.True(repeated.IsPrimary);
+    }
+
+    [Theory]
+    [InlineData("google")]
+    [InlineData("facebook")]
+    [InlineData("telegram")]
+    public void EmailOwnershipChangePreservesExternalIdentityLookupAndUniqueness(string provider)
+    {
+        using EmailFixture fixture = new();
+        LinkedIdentityDto link = fixture.Links.LinkExternalIdentity(new("subject.owner", provider, "provider-subject"));
+
+        Assert.Equal(link.IdentityLinkId, fixture.Links.FindLinkedIdentity(provider, "provider-subject")?.IdentityLinkId);
+        Assert.Equal(link.IdentityLinkId, fixture.Links.FindLinkedIdentityForUser(link.UserId, provider)?.IdentityLinkId);
+        Assert.Throws<InvalidOperationException>(() => fixture.Links.LinkExternalIdentity(new("subject.other", provider, "provider-subject")));
+    }
+
     [Fact]
     public void LinkChannelAcceptsWhatsappOfficialBusiness()
     {
@@ -393,6 +512,39 @@ public sealed class IdentityLinkServiceTests
         finally
         {
             DeleteTempRoot(tempRoot);
+        }
+    }
+
+    private sealed class EmailFixture : IDisposable
+    {
+        public string Root { get; } = CreateTempRoot();
+        public CommunityStore Store { get; }
+        public IdentityLinkService Links { get; }
+
+        public EmailFixture()
+        {
+            Store = new(BuildConfiguration(Root), NullLogger<CommunityStore>.Instance);
+            Links = new(Store, new AccountService(Store));
+        }
+
+        public void SetState(LinkedIdentityDto link, string status, bool hasVerificationTime)
+        {
+            using (Store.Enter())
+            {
+                int index = Store.LinkedIdentities.FindIndex(candidate => candidate.IdentityLinkId == link.IdentityLinkId);
+                Store.LinkedIdentities[index] = link with
+                {
+                    Status = status,
+                    VerifiedAtUtc = hasVerificationTime ? DateTimeOffset.UtcNow : null
+                };
+                Store.PersistLocked();
+            }
+        }
+
+        public void Dispose()
+        {
+            Store.Dispose();
+            DeleteTempRoot(Root);
         }
     }
 

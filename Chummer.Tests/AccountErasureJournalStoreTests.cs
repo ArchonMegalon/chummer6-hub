@@ -1,3 +1,7 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Chummer.Run.Api.Services;
 using Chummer.Run.Contracts.Privacy;
 using Microsoft.AspNetCore.DataProtection;
@@ -17,15 +21,15 @@ public sealed class AccountErasureJournalStoreTests
         using Fixture fixture = new();
         AccountErasureJournalStore store = fixture.CreateStore();
         string subjectKey = new('a', 64);
-        store.Begin(subjectKey, new string('b', 64), Baseline);
-        store.RecordComponent(subjectKey, Component("community", 4, 'c'), Baseline);
-        store.MarkIdentityPending(subjectKey, "subject-private", Baseline);
+        AccountErasureJournalEntry entry = store.Begin(subjectKey, new string('b', 64), Baseline);
+        store.RecordComponent(subjectKey, Component("community", 4, 'c'), Baseline, entry.OperationId);
+        store.MarkIdentityPending(subjectKey, "subject-private", Baseline, entry.OperationId);
 
         AccountErasureJournalEntry completed = store.Complete(
             subjectKey,
             Component("identity", 2, 'd'),
             Baseline,
-            new string('e', 64));
+            new string('e', 64), entry.OperationId);
 
         Assert.Equal(Baseline.AddDays(35), completed.RestoreFenceUntilUtc);
         Assert.Equal(Baseline.AddDays(365), completed.RetainUntilUtc);
@@ -44,6 +48,155 @@ public sealed class AccountErasureJournalStoreTests
         File.WriteAllText(store.StoragePath, payload.Replace(new string('a', 64), new string('f', 64), StringComparison.Ordinal));
 
         Assert.Throws<InvalidDataException>(() => fixture.CreateStore());
+    }
+
+    [Fact]
+    public void Begin_is_idempotent_only_for_the_same_bound_live_incarnation()
+    {
+        using Fixture fixture = new();
+        AccountErasureJournalStore store = fixture.CreateStore();
+        string subjectKey = new('a', 64);
+        string userKey = new('b', 64);
+        string incarnationKey = new('c', 64);
+        AccountErasureJournalEntry entry = store.Begin(subjectKey, userKey, Baseline, incarnationKey);
+
+        Assert.Equal(entry, store.Begin(subjectKey, userKey, Baseline.AddMinutes(1), incarnationKey));
+        AccountErasureJournalEntry reloaded = Assert.IsType<AccountErasureJournalEntry>(fixture.CreateStore().Find(subjectKey));
+        Assert.Equal(entry.OperationId, reloaded.OperationId);
+        Assert.Equal(entry.AccountIncarnationKeySha256, reloaded.AccountIncarnationKeySha256);
+        byte[] before = File.ReadAllBytes(store.StoragePath);
+        Assert.Throws<InvalidOperationException>(() => store.Begin(subjectKey, userKey, Baseline, new string('d', 64)));
+        Assert.Throws<InvalidOperationException>(() => store.Begin(subjectKey, new string('e', 64), Baseline, incarnationKey));
+        Assert.Throws<InvalidOperationException>(() => store.Begin(subjectKey, null, Baseline));
+        Assert.Equal(before, File.ReadAllBytes(store.StoragePath));
+    }
+
+    [Fact]
+    public void Completed_receipt_is_not_reused_for_a_live_account_even_with_the_same_ids()
+    {
+        using Fixture fixture = new();
+        AccountErasureJournalStore store = fixture.CreateStore();
+        string subjectKey = new('a', 64);
+        string userKey = new('b', 64);
+        AccountErasureJournalEntry entry = store.Begin(subjectKey, userKey, Baseline, new string('c', 64));
+        store.MarkIdentityPending(subjectKey, "subject-private", Baseline, entry.OperationId);
+        AccountErasureJournalEntry completed = store.Complete(
+            subjectKey, Component("identity", 1, 'd'), Baseline, new string('e', 64), entry.OperationId);
+
+        byte[] before = File.ReadAllBytes(store.StoragePath);
+        Assert.Throws<InvalidOperationException>(() => store.Begin(subjectKey, userKey, Baseline, new string('c', 64)));
+        Assert.Throws<InvalidOperationException>(() => store.Begin(subjectKey, userKey, Baseline, new string('f', 64)));
+        Assert.Equal(completed, store.Begin(subjectKey, null, Baseline));
+        Assert.Equal(completed, store.Complete(subjectKey, Component("identity", 0, 'd'), Baseline, new string('f', 64), entry.OperationId));
+        Assert.Equal(before, File.ReadAllBytes(store.StoragePath));
+    }
+
+    [Fact]
+    public void Old_operation_cannot_mutate_replacement_after_pruning_even_with_identical_start_time()
+    {
+        using Fixture fixture = new();
+        AccountErasureJournalStore store = fixture.CreateStore();
+        string subjectKey = new('a', 64);
+        string userKey = new('b', 64);
+        AccountErasureJournalEntry old = store.Begin(subjectKey, userKey, Baseline, new string('c', 64));
+        store.MarkIdentityPending(subjectKey, "subject-private", Baseline, old.OperationId);
+        store.Complete(subjectKey, Component("identity", 1, 'd'), Baseline, new string('e', 64), old.OperationId);
+        Assert.Equal(1, store.PruneExpired(Baseline.AddDays(365)));
+        AccountErasureJournalEntry current = store.Begin(subjectKey, userKey, Baseline, new string('c', 64));
+        Assert.NotEqual(old.OperationId, current.OperationId);
+        byte[] before = File.ReadAllBytes(store.StoragePath);
+
+        Assert.Throws<InvalidOperationException>(() => store.RecordComponent(subjectKey, Component("community", 1, 'd'), Baseline, old.OperationId));
+        Assert.Throws<InvalidOperationException>(() => store.MarkIdentityPending(subjectKey, "subject-private", Baseline, old.OperationId));
+        Assert.Throws<InvalidOperationException>(() => store.Complete(subjectKey, Component("identity", 1, 'd'), Baseline, new string('e', 64), old.OperationId));
+        Assert.Throws<InvalidOperationException>(() => store.MarkExternalAttempt(subjectKey, old.OperationId!, false, Baseline));
+        Assert.Throws<InvalidOperationException>(() => store.RecordComponent(subjectKey, Component("community", 1, 'd'), Baseline));
+        Assert.Equal(before, File.ReadAllBytes(store.StoragePath));
+        Assert.Equal(current, store.Find(subjectKey));
+
+        store.MarkIdentityPending(subjectKey, "subject-private", Baseline, current.OperationId);
+        before = File.ReadAllBytes(store.StoragePath);
+        store.DelayIdentityRecovery(subjectKey, Baseline, old.OperationId);
+        store.DelayIdentityRecovery(subjectKey, Baseline);
+        Assert.Equal(before, File.ReadAllBytes(store.StoragePath));
+        store.DelayIdentityRecovery(subjectKey, Baseline, current.OperationId);
+        Assert.Equal(1, fixture.CreateStore().Find(subjectKey)?.IdentityRecoveryAttempts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void External_attempt_is_durable_and_cannot_be_dispatched_twice(bool identity)
+    {
+        using Fixture fixture = new();
+        AccountErasureJournalStore store = fixture.CreateStore();
+        string subjectKey = new('a', 64);
+        AccountErasureJournalEntry entry = store.Begin(subjectKey, new string('b', 64), Baseline, new string('c', 64));
+        if (identity) store.MarkIdentityPending(subjectKey, "subject-private", Baseline, entry.OperationId);
+        store.MarkExternalAttempt(subjectKey, entry.OperationId!, identity, Baseline);
+
+        AccountErasureJournalStore reloaded = fixture.CreateStore();
+        AccountErasureJournalEntry durable = Assert.IsType<AccountErasureJournalEntry>(reloaded.Find(subjectKey));
+        Assert.Equal(Baseline, identity ? durable.IdentityAttemptedAtUtc : durable.HostedBuildAttemptedAtUtc);
+        byte[] before = File.ReadAllBytes(store.StoragePath);
+        Assert.Throws<InvalidOperationException>(() => reloaded.MarkExternalAttempt(subjectKey, entry.OperationId!, identity, Baseline.AddMinutes(1)));
+        Assert.Equal(before, File.ReadAllBytes(store.StoragePath));
+    }
+
+    [Fact]
+    public void Failed_dispatch_marker_write_does_not_authorize_dispatch_or_leave_an_in_memory_commit()
+    {
+        using Fixture fixture = new();
+        AccountErasureJournalStore store = fixture.CreateStore();
+        string subjectKey = new('a', 64);
+        AccountErasureJournalEntry entry = store.Begin(subjectKey, new string('b', 64), Baseline, new string('c', 64));
+        string saved = store.StoragePath + ".saved";
+        File.Move(store.StoragePath, saved);
+        Directory.CreateDirectory(store.StoragePath);
+        try
+        {
+            Exception? failure = Record.Exception(() => store.MarkExternalAttempt(subjectKey, entry.OperationId!, false, Baseline));
+            Assert.True(failure is IOException or UnauthorizedAccessException);
+            Assert.Null(store.Find(subjectKey)?.HostedBuildAttemptedAtUtc);
+        }
+        finally
+        {
+            Directory.Delete(store.StoragePath);
+            File.Move(saved, store.StoragePath);
+        }
+
+        Assert.Null(fixture.CreateStore().Find(subjectKey)?.HostedBuildAttemptedAtUtc);
+        store.MarkExternalAttempt(subjectKey, entry.OperationId!, false, Baseline);
+        Assert.NotNull(fixture.CreateStore().Find(subjectKey)?.HostedBuildAttemptedAtUtc);
+    }
+
+    [Theory]
+    [InlineData(AccountErasureJournalStage.Started)]
+    [InlineData(AccountErasureJournalStage.IdentityPending)]
+    [InlineData(AccountErasureJournalStage.Completed)]
+    public void Authenticated_legacy_v1_rows_load_without_inventing_incarnation_or_operation_evidence(AccountErasureJournalStage stage)
+    {
+        using Fixture fixture = new();
+        AccountErasureJournalStore store = fixture.CreateStore();
+        string subjectKey = new('a', 64);
+        AccountErasureJournalEntry entry = store.Begin(subjectKey, new string('b', 64), Baseline, new string('c', 64));
+        if (stage != AccountErasureJournalStage.Started)
+            store.MarkIdentityPending(subjectKey, "subject-private", Baseline, entry.OperationId);
+        if (stage == AccountErasureJournalStage.Completed)
+            store.Complete(subjectKey, Component("identity", 1, 'd'), Baseline, new string('e', 64), entry.OperationId);
+        AccountErasureLegacyJournal.Write(store.StoragePath, Fixture.HmacKey);
+        byte[] before = File.ReadAllBytes(store.StoragePath);
+
+        AccountErasureJournalStore reloaded = fixture.CreateStore();
+        AccountErasureJournalEntry legacy = Assert.IsType<AccountErasureJournalEntry>(reloaded.Find(subjectKey));
+        Assert.Equal(stage, legacy.Stage);
+        Assert.Null(legacy.OperationId);
+        Assert.Null(legacy.AccountIncarnationKeySha256);
+        Assert.Null(legacy.IdentityAttemptedAtUtc);
+        Assert.Throws<InvalidOperationException>(() => reloaded.Begin(subjectKey, new string('b', 64), Baseline, new string('c', 64)));
+        Assert.Equal(before, File.ReadAllBytes(store.StoragePath));
+        if (stage == AccountErasureJournalStage.IdentityPending)
+            Assert.Equal("subject-private", Assert.Single(reloaded.GetPendingIdentityDue(Baseline.AddMinutes(2))).SubjectId);
     }
 
     [Fact]
@@ -118,5 +271,47 @@ public sealed class AccountErasureJournalStoreTests
                 // Best-effort cleanup for test temp files.
             }
         }
+    }
+}
+
+// Reproduce the pre-incarnation v1 wire shape and its authenticated payload;
+// merely round-tripping today's record would not prove old-file compatibility.
+internal static class AccountErasureLegacyJournal
+{
+    private sealed record LegacyEntry(
+        string SubjectKeySha256,
+        string? UserKeySha256,
+        AccountErasureJournalStage Stage,
+        IReadOnlyList<AccountErasureComponentReceipt> Components,
+        string? PendingSubjectCiphertext,
+        DateTimeOffset StartedAtUtc,
+        DateTimeOffset UpdatedAtUtc,
+        DateTimeOffset? IdentityRetryNotBeforeUtc,
+        int IdentityRecoveryAttempts,
+        DateTimeOffset? CompletedAtUtc,
+        DateTimeOffset? RestoreFenceUntilUtc,
+        DateTimeOffset RetainUntilUtc,
+        string? ReceiptSha256);
+
+    internal static void Write(string path, string base64Key)
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            WriteIndented = true,
+            Converters = { new JsonStringEnumConverter() }
+        };
+        JsonObject envelope = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        // A JSON DOM re-emits timestamps as escaped strings. The old writer used
+        // typed DateTimeOffset values, including the literal offset separator.
+        var entries = envelope["entries"]!.Deserialize<LegacyEntry[]>(options)!;
+        envelope["entries"] = JsonSerializer.SerializeToNode(entries, options);
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            contract = "chummer.account-erasure-journal/v1",
+            version = 1,
+            entries
+        }, options);
+        envelope["hmacSha256"] = Convert.ToHexString(HMACSHA256.HashData(Convert.FromBase64String(base64Key), payload)).ToLowerInvariant();
+        File.WriteAllText(path, envelope.ToJsonString(options));
     }
 }

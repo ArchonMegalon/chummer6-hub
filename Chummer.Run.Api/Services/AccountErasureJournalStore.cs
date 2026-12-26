@@ -27,7 +27,19 @@ public sealed record AccountErasureJournalEntry(
     DateTimeOffset? CompletedAtUtc,
     DateTimeOffset? RestoreFenceUntilUtc,
     DateTimeOffset RetainUntilUtc,
-    string? ReceiptSha256);
+    string? ReceiptSha256)
+{
+    // Omit absent fields so authenticated v1 journals retain their exact payload.
+    // Missing bindings/dispatch markers are legacy unknowns, never proof of safety.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OperationId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AccountIncarnationKeySha256 { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? HostedBuildAttemptedAtUtc { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? IdentityAttemptedAtUtc { get; init; }
+}
 
 public sealed record PendingIdentityAccountErasure(
     AccountErasureJournalEntry Entry,
@@ -80,20 +92,27 @@ public sealed class AccountErasureJournalStore
     public AccountErasureJournalEntry Begin(
         string subjectKeySha256,
         string? userKeySha256,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        string? accountIncarnationKeySha256 = null)
     {
         ValidateDigest(subjectKeySha256, nameof(subjectKeySha256));
         ValidateOptionalDigest(userKeySha256, nameof(userKeySha256));
+        ValidateOptionalDigest(accountIncarnationKeySha256, nameof(accountIncarnationKeySha256));
         lock (_gate)
         {
             if (_entries.TryGetValue(subjectKeySha256, out AccountErasureJournalEntry? existing))
             {
-                if (existing.UserKeySha256 is not null
-                    && userKeySha256 is not null
-                    && !string.Equals(existing.UserKeySha256, userKeySha256, StringComparison.Ordinal))
+                if (existing.Stage == AccountErasureJournalStage.Completed)
                 {
-                    throw new InvalidDataException("Account-erasure journal user binding changed.");
+                    if (userKeySha256 is not null || accountIncarnationKeySha256 is not null)
+                        throw new InvalidOperationException("A completed erasure cannot be reused for a live account.");
+                    return existing;
                 }
+
+                if (existing.OperationId is null
+                    || !string.Equals(existing.UserKeySha256, userKeySha256, StringComparison.Ordinal)
+                    || !string.Equals(existing.AccountIncarnationKeySha256, accountIncarnationKeySha256, StringComparison.Ordinal))
+                    throw new InvalidOperationException("Account-erasure journal incarnation binding is missing or changed.");
 
                 return existing;
             }
@@ -111,9 +130,18 @@ public sealed class AccountErasureJournalStore
                 CompletedAtUtc: null,
                 RestoreFenceUntilUtc: null,
                 RetainUntilUtc: now.Add(AuditRetention),
-                ReceiptSha256: null);
+                ReceiptSha256: null)
+            {
+                OperationId = Guid.NewGuid().ToString("N"),
+                AccountIncarnationKeySha256 = accountIncarnationKeySha256
+            };
             _entries.Add(subjectKeySha256, entry);
-            PersistLocked();
+            try { PersistLocked(); }
+            catch
+            {
+                _entries.Remove(subjectKeySha256);
+                throw;
+            }
             return entry;
         }
     }
@@ -121,12 +149,15 @@ public sealed class AccountErasureJournalStore
     public AccountErasureJournalEntry RecordComponent(
         string subjectKeySha256,
         AccountErasureComponentReceipt component,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        string? expectedOperationId = null)
     {
         ValidateComponent(component);
         lock (_gate)
         {
-            AccountErasureJournalEntry entry = RequireEntryLocked(subjectKeySha256);
+            AccountErasureJournalEntry entry = RequireEntryLocked(subjectKeySha256, expectedOperationId);
+            if (entry.Stage != AccountErasureJournalStage.Started)
+                throw new InvalidOperationException("Local erasure receipts require a started operation.");
             AccountErasureComponentReceipt? existing = entry.Components.FirstOrDefault(
                 item => string.Equals(item.Component, component.Component, StringComparison.Ordinal));
             if (existing is not null)
@@ -136,8 +167,7 @@ public sealed class AccountErasureJournalStore
 
             AccountErasureComponentReceipt[] components = [.. entry.Components, component];
             entry = entry with { Components = components, UpdatedAtUtc = now };
-            _entries[subjectKeySha256] = entry;
-            PersistLocked();
+            SaveEntryLocked(entry);
             return entry;
         }
     }
@@ -145,14 +175,15 @@ public sealed class AccountErasureJournalStore
     public AccountErasureJournalEntry MarkIdentityPending(
         string subjectKeySha256,
         string subjectId,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        string? expectedOperationId = null)
     {
         string normalizedSubject = string.IsNullOrWhiteSpace(subjectId)
             ? throw new ArgumentException("subjectId is required.", nameof(subjectId))
             : subjectId.Trim();
         lock (_gate)
         {
-            AccountErasureJournalEntry entry = RequireEntryLocked(subjectKeySha256);
+            AccountErasureJournalEntry entry = RequireEntryLocked(subjectKeySha256, expectedOperationId);
             if (entry.Stage == AccountErasureJournalStage.Completed)
             {
                 return entry;
@@ -166,8 +197,7 @@ public sealed class AccountErasureJournalStore
                 UpdatedAtUtc = now,
                 IdentityRetryNotBeforeUtc = now.Add(InitialIdentityRecoveryDelay)
             };
-            _entries[subjectKeySha256] = entry;
-            PersistLocked();
+            SaveEntryLocked(entry);
             return entry;
         }
     }
@@ -176,17 +206,21 @@ public sealed class AccountErasureJournalStore
         string subjectKeySha256,
         AccountErasureComponentReceipt identityComponent,
         DateTimeOffset completedAtUtc,
-        string receiptSha256)
+        string receiptSha256,
+        string? expectedOperationId = null)
     {
         ValidateComponent(identityComponent);
         ValidateDigest(receiptSha256, nameof(receiptSha256));
         lock (_gate)
         {
-            AccountErasureJournalEntry entry = RequireEntryLocked(subjectKeySha256);
+            AccountErasureJournalEntry entry = RequireEntryLocked(subjectKeySha256, expectedOperationId);
             if (entry.Stage == AccountErasureJournalStage.Completed)
             {
                 return entry;
             }
+
+            if (entry.Stage != AccountErasureJournalStage.IdentityPending)
+                throw new InvalidOperationException("Identity completion requires a pending operation.");
 
             AccountErasureComponentReceipt[] components =
             [
@@ -208,8 +242,31 @@ public sealed class AccountErasureJournalStore
                 RetainUntilUtc = completedAtUtc.Add(AuditRetention),
                 ReceiptSha256 = receiptSha256
             };
-            _entries[subjectKeySha256] = entry;
-            PersistLocked();
+            SaveEntryLocked(entry);
+            return entry;
+        }
+    }
+
+    public AccountErasureJournalEntry MarkExternalAttempt(
+        string subjectKeySha256,
+        string expectedOperationId,
+        bool identity,
+        DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            AccountErasureJournalEntry entry = RequireEntryLocked(subjectKeySha256, expectedOperationId);
+            if (entry.OperationId is null || entry.AccountIncarnationKeySha256 is null
+                || entry.Stage != (identity ? AccountErasureJournalStage.IdentityPending : AccountErasureJournalStage.Started)
+                || (identity ? entry.IdentityAttemptedAtUtc : entry.HostedBuildAttemptedAtUtc) is not null)
+                throw new InvalidOperationException("External erasure cannot be replayed without an incarnation-bound provider contract.");
+
+            entry = identity
+                ? entry with { IdentityAttemptedAtUtc = now, UpdatedAtUtc = now }
+                : entry with { HostedBuildAttemptedAtUtc = now, UpdatedAtUtc = now };
+            // Commit before dispatch. An ambiguous response must never authorize
+            // another subject-only delete, even after a process restart.
+            SaveEntryLocked(entry);
             return entry;
         }
     }
@@ -230,25 +287,27 @@ public sealed class AccountErasureJournalStore
         }
     }
 
-    public void DelayIdentityRecovery(string subjectKeySha256, DateTimeOffset now)
+    public void DelayIdentityRecovery(string subjectKeySha256, DateTimeOffset now, string? expectedOperationId = null)
     {
         lock (_gate)
         {
-            AccountErasureJournalEntry entry = RequireEntryLocked(subjectKeySha256);
-            if (entry.Stage != AccountErasureJournalStage.IdentityPending)
+            AccountErasureJournalEntry? entry = _entries.GetValueOrDefault(subjectKeySha256);
+            // The legacy worker's subject-only fallback cannot delay a new
+            // operation on behalf of an old queued snapshot.
+            if (entry is null || entry.Stage != AccountErasureJournalStage.IdentityPending
+                || !string.Equals(entry.OperationId, expectedOperationId, StringComparison.Ordinal))
             {
                 return;
             }
 
             int attempts = checked(entry.IdentityRecoveryAttempts + 1);
             double delayMinutes = Math.Min(60, Math.Pow(2, Math.Min(attempts, 6)));
-            _entries[subjectKeySha256] = entry with
+            SaveEntryLocked(entry with
             {
                 IdentityRecoveryAttempts = attempts,
                 IdentityRetryNotBeforeUtc = now.AddMinutes(delayMinutes),
                 UpdatedAtUtc = now
-            };
-            PersistLocked();
+            });
         }
     }
 
@@ -264,19 +323,24 @@ public sealed class AccountErasureJournalStore
     {
         lock (_gate)
         {
-            string[] expired = _entries.Values
+            AccountErasureJournalEntry[] expired = _entries.Values
                 .Where(entry => entry.Stage == AccountErasureJournalStage.Completed
                                 && entry.RetainUntilUtc <= now)
-                .Select(static entry => entry.SubjectKeySha256)
                 .ToArray();
-            foreach (string subjectKey in expired)
+            foreach (AccountErasureJournalEntry entry in expired)
             {
-                _entries.Remove(subjectKey);
+                _entries.Remove(entry.SubjectKeySha256);
             }
 
             if (expired.Length > 0)
             {
-                PersistLocked();
+                try { PersistLocked(); }
+                catch
+                {
+                    foreach (AccountErasureJournalEntry entry in expired)
+                        _entries.Add(entry.SubjectKeySha256, entry);
+                    throw;
+                }
             }
 
             return expired.Length;
@@ -384,12 +448,26 @@ public sealed class AccountErasureJournalStore
         }
     }
 
-    private AccountErasureJournalEntry RequireEntryLocked(string subjectKeySha256)
+    private void SaveEntryLocked(AccountErasureJournalEntry entry)
+    {
+        AccountErasureJournalEntry previous = _entries[entry.SubjectKeySha256];
+        _entries[entry.SubjectKeySha256] = entry;
+        try { PersistLocked(); }
+        catch
+        {
+            _entries[entry.SubjectKeySha256] = previous;
+            throw;
+        }
+    }
+
+    private AccountErasureJournalEntry RequireEntryLocked(string subjectKeySha256, string? expectedOperationId)
     {
         ValidateDigest(subjectKeySha256, nameof(subjectKeySha256));
-        return _entries.TryGetValue(subjectKeySha256, out AccountErasureJournalEntry? entry)
-            ? entry
-            : throw new InvalidOperationException("Account-erasure journal entry is missing.");
+        if (!_entries.TryGetValue(subjectKeySha256, out AccountErasureJournalEntry? entry))
+            throw new InvalidOperationException("Account-erasure journal entry is missing.");
+        if (!string.Equals(entry.OperationId, expectedOperationId, StringComparison.Ordinal))
+            throw new InvalidOperationException("Account-erasure journal operation changed.");
+        return entry;
     }
 
     private static string ResolveStoragePath(IConfiguration configuration)
@@ -493,6 +571,9 @@ public sealed class AccountErasureJournalStore
         ValidateDigest(entry.SubjectKeySha256, nameof(entry.SubjectKeySha256));
         ValidateOptionalDigest(entry.UserKeySha256, nameof(entry.UserKeySha256));
         ValidateOptionalDigest(entry.ReceiptSha256, nameof(entry.ReceiptSha256));
+        ValidateOptionalDigest(entry.AccountIncarnationKeySha256, nameof(entry.AccountIncarnationKeySha256));
+        if (entry.OperationId is not null && !Guid.TryParseExact(entry.OperationId, "N", out _))
+            throw new InvalidDataException("Account-erasure journal operation ID is invalid.");
         foreach (AccountErasureComponentReceipt component in entry.Components)
         {
             ValidateComponent(component);

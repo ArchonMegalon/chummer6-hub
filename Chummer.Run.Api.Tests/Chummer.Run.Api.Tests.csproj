@@ -52,6 +52,9 @@
     <Compile Include="..\Chummer.Tests\InstallLinkingControllerBrowserCallbackTests.cs" Link="InstallLinkingControllerBrowserCallbackTests.cs" />
     <Compile Include="..\Chummer.Tests\HubApiRequestGuardrailMiddlewareTests.cs" Link="HubApiRequestGuardrailMiddlewareTests.cs" />
     <Compile Include="..\Chummer.Tests\AccountErasureServiceTests.cs" Link="AccountErasureServiceTests.cs" />
+    <Compile Include="..\Chummer.Tests\AccountErasureJournalStoreTests.cs" Link="AccountErasureJournalStoreTests.cs" />
+    <Compile Include="..\Chummer.Tests\AuthControllerEmailOwnershipTests.cs" Link="AuthControllerEmailOwnershipTests.cs" />
+    <Compile Include="..\Chummer.Tests\PublicInstallerScriptRendererTests.cs" Link="PublicInstallerScriptRendererTests.cs" />
     <Compile Include="..\Chummer.Tests\AccountHubRouteTests.cs" Link="AccountHubRouteTests.cs" />
     <Compile Include="..\Chummer.Tests\AuthoringLedgerTeablePersistenceTests.cs" Link="AuthoringLedgerTeablePersistenceTests.cs" />
     <Compile Include="..\Chummer.Tests\BrilliantDirectoriesBillingTests.cs" Link="BrilliantDirectoriesBillingTests.cs" />

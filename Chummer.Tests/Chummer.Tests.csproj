@@ -139,6 +139,9 @@
     <Compile Include="CrashSupportServiceTests.cs" />
     <Compile Include="SupportCasesControllerUploadTests.cs" />
     <Compile Include="AccountErasureServiceTests.cs" />
+    <Compile Include="AccountErasureJournalStoreTests.cs" />
+    <Compile Include="PublicInstallerScriptRendererTests.cs" />
+    <Compile Include="AuthControllerEmailOwnershipTests.cs" />
     <Compile Include="CodexParticipationGuardrailTests.cs" />
     <Compile Include="BlackLedgerFactionOnboardingTests.cs" />
     <Compile Include="BlackLedgerAccessTests.cs" />

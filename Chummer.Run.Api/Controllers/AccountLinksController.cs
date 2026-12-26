@@ -103,10 +103,11 @@ public sealed class AccountLinksController : ControllerBase
             }
 
             var nextPath = HubBrowserAuthService.SanitizeNextPath(request.NextPath, "/account");
-            var verificationToken = _emailLinks.CreateVerificationToken(subject.SubjectId, normalizedEmail, nextPath);
+            var start = _links.PrepareRecoveryEmail(currentUser, normalizedEmail);
+            var verificationToken = _emailLinks.CreateVerificationToken(subject.SubjectId, normalizedEmail, nextPath, start.LinkId);
             var verificationNextPath = _emailLinks.BuildVerificationCallbackPath(verificationToken);
             var started = await _browserAuth.StartEmailEntryAsync(normalizedEmail, currentUser.DisplayName, verificationNextPath, cancellationToken);
-            var link = _links.LinkEmail(new LinkEmailIdentityRequest(subject.SubjectId, normalizedEmail, MakePrimary: false));
+            var link = _links.RecordRecoveryEmail(start);
             var previewHref = string.Equals(started.DeliveryMode, "preview_inline_link", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(started.TicketId)
                 && HubBrowserAuthService.ShouldExposeInlinePreviewLink(Request)

@@ -18,6 +18,7 @@ public sealed record InstallLinkingPrincipalErasureResult(
 public sealed class InstallLinkingStore : IDisposable
 {
     internal const int MaxAndroidLinkedV2ReplayReceipts = 65_536;
+    internal const int MaxInstallations = 2_048;
     internal const int MaxGrants = 4_096;
     internal const int MaxGrantTransportAuthorities = MaxGrants;
     internal const int MaxBrowserCallbackTransportIntents = 2_048;
@@ -646,6 +647,43 @@ public sealed class InstallLinkingStore : IDisposable
         HashSet<string> retainedGrantIds = retainedGrants
             .Select(static item => item.GrantId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> referencedInstallationIds = retainedGrants
+            .Select(static item => item.InstallationId)
+            .Concat(retainedCallbacks.Select(static item => item.InstallationId))
+            .Concat(retainedTickets
+                .Where(static item => item.InstallationId is not null)
+                .Select(static item => item.InstallationId!))
+            .Concat(rookPinnedInstallationIds)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Only revoked, unlinked installations with no retained relationships are
+        // disposable. Recency must never evict a live device or its ownership fence.
+        bool MustRetainInstallation(ClaimedInstallationDto item)
+            => !string.Equals(item.Status, ClaimedInstallationStates.Revoked, StringComparison.OrdinalIgnoreCase)
+               || !string.IsNullOrWhiteSpace(item.UserId)
+               || !string.IsNullOrWhiteSpace(item.SubjectId)
+               || referencedInstallationIds.Contains(item.InstallationId)
+               || (item.GrantId is not null && retainedGrantIds.Contains(item.GrantId))
+               || (item.ClaimTicketId is not null && retainedTicketsById.ContainsKey(item.ClaimTicketId));
+
+        ClaimedInstallationDto[] requiredInstallations = (source.Installations ?? [])
+            .Where(MustRetainInstallation)
+            .ToArray();
+        if (requiredInstallations.Length > MaxInstallations)
+        {
+            // Reject admission before writing anything. PersistLocked restores the
+            // committed view; the durable bound still applies on save and restore.
+            throw new InvalidDataException("Install-linking installation capacity is exhausted.");
+        }
+        ClaimedInstallationDto[] retainedInstallations = requiredInstallations
+            .Concat((source.Installations ?? [])
+                .Where(item => !MustRetainInstallation(item))
+                .OrderByDescending(static item => item.UpdatedAtUtc)
+                .ThenBy(static item => item.InstallationId, StringComparer.OrdinalIgnoreCase)
+                .Take(MaxInstallations - requiredInstallations.Length))
+            .OrderByDescending(static item => item.UpdatedAtUtc)
+            .ThenBy(static item => item.InstallationId, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
         return new InstallLinkingStoreSnapshot(
             Receipts: (source.Receipts ?? [])
@@ -655,11 +693,7 @@ public sealed class InstallLinkingStore : IDisposable
                 .ToArray(),
             ClaimTickets: retainedTickets,
             BrowserCallbacks: retainedCallbacks,
-            Installations: (source.Installations ?? [])
-                .OrderByDescending(item => rookPinnedInstallationIds.Contains(item.InstallationId))
-                .ThenByDescending(static item => item.UpdatedAtUtc)
-                .Take(2048)
-                .ToArray(),
+            Installations: retainedInstallations,
             Grants: retainedGrants,
             PersonalizedInstallScripts: (source.PersonalizedInstallScripts ?? [])
                 .Select(item => SanitizeScriptForRetention(item, now))
@@ -1899,7 +1933,7 @@ public sealed class InstallLinkingStore : IDisposable
         IReadOnlyDictionary<string, InstallClaimTicketDto> ticketsById = tickets
             .ToDictionary(static item => item.TicketId, StringComparer.OrdinalIgnoreCase);
         InstallBrowserCallbackDto[] callbacks = ValidateCollection(snapshot.BrowserCallbacks ?? [], 2048, static item => item.CallbackId, "browser callback");
-        ClaimedInstallationDto[] installations = ValidateCollection(snapshot.Installations, 2048, static item => item.InstallationId, "installation");
+        ClaimedInstallationDto[] installations = ValidateCollection(snapshot.Installations, MaxInstallations, static item => item.InstallationId, "installation");
         InstallationGrantDto[] grants = ValidateCollection(snapshot.Grants, 4096, static item => item.GrantId, "grant");
         PersonalizedInstallScriptLinkDto[] scripts = ValidateCollection(snapshot.PersonalizedInstallScripts ?? [], 1024, static item => item.ScriptId, "personalized script");
         AndroidLinkedV2ReplayReceipt[] replayReceipts = ValidateCollection(
