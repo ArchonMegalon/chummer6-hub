@@ -24,40 +24,61 @@ public sealed class AccountErasureRecoveryWorker : BackgroundService
     {
         while (!stoppingToken.IsCancellationRequested)
         {
-            DateTimeOffset now = _timeProvider.GetUtcNow();
-            IReadOnlyList<PendingIdentityAccountErasure> pending;
+            await RecoverDueAsync(stoppingToken);
+            await Task.Delay(PollInterval, _timeProvider, stoppingToken);
+        }
+    }
+
+    internal async Task RecoverDueAsync(CancellationToken stoppingToken)
+    {
+        // Completion drops the protected subject, so fence cleanup is a separate
+        // local-only queue. Retention cannot discard its evidence before success.
+        foreach (AccountErasureJournalEntry completed in _journal.GetCompletedAwaitingLocalCleanup())
+        {
+            stoppingToken.ThrowIfCancellationRequested();
             try
             {
-                pending = _journal.GetPendingIdentityDue(now);
+                _erasure.RecoverCompletedLocalCleanup(completed);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Account-erasure recovery journal could not be read.");
-                pending = [];
+                _logger.LogWarning(ex, "Completed erasure local cleanup remains queued for subject key {SubjectKey}.",
+                    completed.SubjectKeySha256);
             }
-
-            foreach (PendingIdentityAccountErasure operation in pending)
-            {
-                try
-                {
-                    await _erasure.RecoverPendingIdentityAsync(operation, stoppingToken);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(
-                        ex,
-                        "Pending Identity erasure recovery remains queued for subject key {SubjectKey}.",
-                        operation.Entry.SubjectKeySha256);
-                    _journal.DelayIdentityRecovery(operation.Entry.SubjectKeySha256, _timeProvider.GetUtcNow());
-                }
-            }
-
-            _journal.PruneExpired(_timeProvider.GetUtcNow());
-            await Task.Delay(PollInterval, _timeProvider, stoppingToken);
         }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        IReadOnlyList<PendingIdentityAccountErasure> pending;
+        try
+        {
+            pending = _journal.GetPendingIdentityDue(now);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Account-erasure recovery journal could not be read.");
+            pending = [];
+        }
+
+        foreach (PendingIdentityAccountErasure operation in pending)
+        {
+            try
+            {
+                await _erasure.RecoverPendingIdentityAsync(operation, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Pending Identity erasure recovery remains queued for subject key {SubjectKey}.",
+                    operation.Entry.SubjectKeySha256);
+                _journal.DelayIdentityRecovery(operation.Entry.SubjectKeySha256, _timeProvider.GetUtcNow());
+            }
+        }
+
+        _journal.PruneExpired(_timeProvider.GetUtcNow());
     }
 }

@@ -1,5 +1,6 @@
 using Chummer.Campaign.Contracts;
 using Chummer.Run.Contracts.Community;
+using Chummer.Run.Contracts.Privacy;
 
 namespace Chummer.Run.Api.Services.Community;
 
@@ -37,9 +38,96 @@ public sealed class CommunityAccountErasureService
 
         using (_store.Enter())
         {
+            _store.EnsureSubjectNotErasingLocked(normalizedSubject);
             string? userId = ResolveUserId(normalizedSubject, normalizedKnownUserId);
             return _store.ExecuteAccountErasureTransactionLocked(
                 () => EraseLocked(normalizedSubject, userId));
+        }
+    }
+
+    internal CommunityAccountErasureCheckpoint EraseForOperation(
+        string subjectId,
+        HubUserDto expected,
+        AccountErasureJournalEntry entry,
+        Func<CommunityAccountErasureResult, AccountErasureComponentReceipt> receipt)
+    {
+        EnsureAccountErasureSupported();
+        using (_store.Enter())
+        {
+            _store.EnsureSubjectNotErasingLocked(subjectId);
+            if (entry.Stage != AccountErasureJournalStage.Started || entry.OperationId is null
+                || entry.UserKeySha256 is null || entry.AccountIncarnationKeySha256 is null
+                || !_store.UserIdBySubjectId.TryGetValue(subjectId, out string? userId)
+                || userId != expected.UserId || !_store.UsersById.TryGetValue(userId, out HubUserDto? current)
+                || string.IsNullOrWhiteSpace(expected.AccountIncarnationId)
+                || current.AccountIncarnationId != expected.AccountIncarnationId)
+                throw new InvalidOperationException("Account incarnation changed before local erasure.");
+
+            string[] subjects = _store.UserIdBySubjectId
+                .Where(pair => IdEquals(pair.Value, expected.UserId)).Select(static pair => pair.Key)
+                .Concat(expected.LinkedPrincipals ?? []).Append(expected.SubjectId).Append(subjectId)
+                .Select(_store.AccountErasureSubjectFenceKey).Distinct(StringComparer.Ordinal).ToArray();
+            return _store.ExecuteAccountErasureTransactionLocked(() =>
+            {
+                CommunityAccountErasureResult result = EraseLocked(subjectId, expected.UserId);
+                var checkpoint = new CommunityAccountErasureCheckpoint(entry.OperationId,
+                    entry.SubjectKeySha256, entry.UserKeySha256, entry.AccountIncarnationKeySha256,
+                    _store.AccountErasureBindingKey("community-fence-key"), subjects, receipt(result));
+                checkpoint.Validate();
+                _store.AccountErasureCheckpoints.Add(checkpoint.OperationId, checkpoint);
+                return checkpoint;
+            });
+        }
+    }
+
+    // Both dispatch and reconciliation must observe the exact durable local
+    // operation under the same gate as profile creation. Absence is not evidence.
+    internal bool WithConfirmedLocalDeletion(
+        AccountErasureJournalEntry entry,
+        Action<CommunityAccountErasureCheckpoint> confirm)
+    {
+        EnsureAccountErasureSupported();
+        using (_store.Enter())
+        {
+            if (entry.OperationId is null
+                || !_store.AccountErasureCheckpoints.TryGetValue(entry.OperationId, out var checkpoint))
+                return false;
+            if (!checkpoint.Matches(entry))
+                throw new HubRequestAuthException(StatusCodes.Status409Conflict, "Local erasure checkpoint belongs to a different operation.");
+            // A restored/imported replacement must survive even if it reuses
+            // the old user ID or timestamps. Never erase it to repair a journal.
+            if (_store.UsersById.Values.Any(user =>
+                    _store.AccountErasureBindingKey("user", user.UserId) == checkpoint.UserKeySha256
+                    || (user.LinkedPrincipals ?? []).Append(user.SubjectId)
+                        .Select(_store.AccountErasureSubjectFenceKey).Any(checkpoint.SubjectFenceKeys.Contains))
+                || _store.UserIdBySubjectId.Keys.Select(_store.AccountErasureSubjectFenceKey)
+                    .Any(checkpoint.SubjectFenceKeys.Contains))
+                throw new HubRequestAuthException(StatusCodes.Status409Conflict, "A live account now uses the local erasure binding.");
+            confirm(checkpoint);
+            return true;
+        }
+    }
+
+    internal void ReleaseCompletedFence(AccountErasureJournalEntry completed)
+    {
+        EnsureAccountErasureSupported();
+        if (completed.Stage != AccountErasureJournalStage.Completed)
+            throw new InvalidOperationException("Only confirmed Identity completion may release a local erasure fence.");
+        using (_store.Enter())
+        {
+            if (completed.OperationId is null
+                || !_store.AccountErasureCheckpoints.TryGetValue(completed.OperationId, out var checkpoint))
+            {
+                if (_store.AccountErasureCheckpoints.Values.Any(item => item.SubjectKeySha256 == completed.SubjectKeySha256
+                        || item.UserKeySha256 == completed.UserKeySha256))
+                    throw new InvalidOperationException("Completed erasure has no matching local fence operation.");
+                return;
+            }
+            if (!checkpoint.Matches(completed)
+                || !completed.Components.Contains(checkpoint.Component)
+                || !completed.Components.Any(component => component.Component == "identity" && component.Completed))
+                throw new InvalidOperationException("Completed erasure does not match the local fence.");
+            _store.ExecuteAccountErasureTransactionLocked(() => _store.AccountErasureCheckpoints.Remove(completed.OperationId));
         }
     }
 

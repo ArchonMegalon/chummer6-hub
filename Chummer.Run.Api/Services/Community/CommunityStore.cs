@@ -22,6 +22,7 @@ public sealed class CommunityStore : IDisposable
     private TeableRevisionStore.Head? _primaryHead;
     private int _scopeDepth;
     private bool _primaryFailed;
+    private bool _localRollbackFailed;
     private bool _deferPrimaryCommit;
     private const string PrimaryStream = "community";
     // v3 retains invitation failure windows across replicas/restarts. Older
@@ -35,6 +36,7 @@ public sealed class CommunityStore : IDisposable
     private sealed record PrimaryEnvelope(string Schema, CommunityStoreSnapshot Snapshot);
     private readonly ILogger<CommunityStore> _logger;
     private readonly string _storagePath;
+    private readonly IConfiguration _accountErasureConfiguration;
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true
@@ -44,6 +46,7 @@ public sealed class CommunityStore : IDisposable
         TeableRevisionStore? primary = null, bool ownsPrimary = false)
     {
         _logger = logger;
+        _accountErasureConfiguration = configuration;
         string provider = configuration["CHUMMER_COMMUNITY_STORAGE_PROVIDER"] ?? "local";
         if (provider is not ("local" or "teable") || (provider == "teable") != (primary is not null))
             throw new InvalidOperationException("Community storage requires an explicit, matching provider configuration.");
@@ -56,8 +59,15 @@ public sealed class CommunityStore : IDisposable
 
     // Legacy local callers may still lock Gate. A remote operation must enter
     // explicitly so no unconverted caller can authorize from a cached snapshot.
-    public object Gate => _primary is null || (Monitor.IsEntered(_gate) && _scopeDepth > 0)
-        ? _gate : throw new InvalidOperationException("Primary community access requires an explicit store scope.");
+    public object Gate
+    {
+        get
+        {
+            EnsurePrimaryUsable();
+            return _primary is null || (Monitor.IsEntered(_gate) && _scopeDepth > 0)
+                ? _gate : throw new InvalidOperationException("Primary community access requires an explicit store scope.");
+        }
+    }
     public bool IsPrimary => _primary is not null;
     public string StoragePath => !IsPrimary ? _storagePath
         : throw new InvalidOperationException("Primary community storage has no authoritative local file.");
@@ -95,6 +105,8 @@ public sealed class CommunityStore : IDisposable
 
     private void EnsurePrimaryUsable()
     {
+        if (_localRollbackFailed)
+            throw new InvalidOperationException("Community local state requires account-erasure recovery before reuse.");
         if (_primaryFailed)
             throw new InvalidOperationException("Community primary state requires cold reconciliation.");
     }
@@ -277,6 +289,34 @@ public sealed class CommunityStore : IDisposable
     internal Dictionary<string, CampaignTeardownIdempotencyState> CampaignTeardownsByIdempotencyKey { get; } = new(StringComparer.Ordinal);
     internal Action? CampaignCollaborationPersistenceFaultInjector { get; set; }
     internal Action? AccountErasurePersistenceFaultInjector { get; set; }
+    internal Action? AccountErasureMarkerPublicationFaultInjector { get; set; }
+    internal Dictionary<string, CommunityAccountErasureCheckpoint> AccountErasureCheckpoints { get; } = new(StringComparer.Ordinal);
+
+    internal string AccountErasureSubjectFenceKey(string subjectId)
+        // Match the Community subject index's case-insensitive identity semantics.
+        => AccountErasureBindingKey("community-subject-fence", subjectId.Trim().ToUpperInvariant());
+
+    internal string AccountErasureBindingKey(params string[] parts)
+    {
+        byte[] key = AccountErasureJournalStore.ResolveHmacKey(_accountErasureConfiguration);
+        try
+        {
+            return AccountErasureService.Hash(key, parts);
+        }
+        finally { CryptographicOperations.ZeroMemory(key); }
+    }
+
+    internal void EnsureSubjectNotErasingLocked(string subjectId)
+    {
+        if (AccountErasureCheckpoints.Count == 0) return;
+        // Key replacement must not turn a persisted fence into a false miss.
+        string fenceKey = AccountErasureBindingKey("community-fence-key");
+        if (AccountErasureCheckpoints.Values.Any(checkpoint => checkpoint.FenceKeySha256 != fenceKey))
+            throw new InvalidOperationException("Account erasure fence key changed; reconciliation is required.");
+        string key = AccountErasureSubjectFenceKey(subjectId);
+        if (AccountErasureCheckpoints.Values.Any(checkpoint => checkpoint.SubjectFenceKeys.Contains(key)))
+            throw new HubRequestAuthException(StatusCodes.Status409Conflict, "Account erasure is pending reconciliation.");
+    }
     internal Action? LedgerPersistenceFaultInjector { get; set; }
     internal Action? AftermathPersistenceFaultInjector { get; set; }
     public Dictionary<string, PlaySessionBinding> PlaySessionsById { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -291,6 +331,7 @@ public sealed class CommunityStore : IDisposable
 
     internal void EnsureAccountErasureSupported()
     {
+        EnsurePrimaryUsable();
         if (IsPrimary) throw new InvalidOperationException("Primary account erasure requires historical-record cleanup before admission.");
     }
 
@@ -303,19 +344,231 @@ public sealed class CommunityStore : IDisposable
             throw new InvalidOperationException("Account erasure transactions require the community-store lock.");
         }
 
-        // Persist a validated baseline before mutation. The store writes by temp-file replacement,
-        // so reloading that baseline restores memory if validation or durable persistence fails.
+        EnsureNoAccountErasureRecovery();
+        // Keep a deep copy of the validated baseline. The recovery marker contains
+        // no account data; an interrupted transaction must not use optional startup
+        // semantics to silently discard this baseline or other pending fences.
         PersistLocked();
+        byte[] before = JsonSerializer.SerializeToUtf8Bytes(CaptureSnapshotLocked(), _jsonOptions);
         try
         {
-            T result = mutation();
-            AccountErasurePersistenceFaultInjector?.Invoke();
-            PersistLocked();
+            FileStream? marker = null;
+            T result;
+            try
+            {
+                result = mutation();
+                marker = BeginAccountErasureWrite(before);
+                AccountErasurePersistenceFaultInjector?.Invoke();
+                PersistLocked();
+            }
+            catch (Exception failure)
+            {
+                try
+                {
+                    ApplySnapshotLocked(JsonSerializer.Deserialize<CommunityStoreSnapshot>(before, _jsonOptions)
+                        ?? throw new InvalidDataException("Community erasure rollback snapshot is unavailable."));
+                    if (marker is not null)
+                    {
+                        RestoreAccountErasureBaseline(before);
+                    }
+                    else
+                    {
+                        // No published marker means there is no authority to repair
+                        // the file. Reuse requires an intact baseline and no orphan.
+                        EnsurePrimaryUsable();
+                        EnsureNoAccountErasureRecovery();
+                        if (!StringComparer.Ordinal.Equals(System.Text.Encoding.UTF8.GetString(before), ReadAccountErasureRollbackSource()))
+                            throw new InvalidDataException("Community snapshot changed before erasure marker publication.");
+                    }
+                    ReconcileAccountErasurePendingEvidence();
+                    if (marker is not null) File.Delete(AccountErasureRecoveryPath);
+                }
+                catch (Exception rollbackFailure)
+                {
+                    _localRollbackFailed = true;
+                    throw new AggregateException("Community erasure failed and its durable rollback requires recovery.",
+                        failure, rollbackFailure);
+                }
+                finally { marker?.Dispose(); }
+                throw;
+            }
+
+            // The snapshot replacement committed. A marker cleanup failure must
+            // fail closed, never compensate by resurrecting the erased account.
+            try { File.Delete(AccountErasureRecoveryPath); }
+            catch { _localRollbackFailed = true; throw; }
+            finally { marker.Dispose(); }
             return result;
         }
-        catch
+        finally { CryptographicOperations.ZeroMemory(before); }
+    }
+
+    private string AccountErasureRecoveryPath => $"{_storagePath}.account-erasure-recovery";
+    private string AccountErasurePendingPath => $"{_storagePath}.account-erasure-pending";
+
+    private bool HasAccountErasurePendingEvidence()
+    {
+        try { File.GetAttributes(AccountErasurePendingPath); return true; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    // Independent of the optional snapshot: one fixed byte, with no account or
+    // operation identifiers. Publish before any snapshot containing fences.
+    private void EnsureAccountErasurePendingEvidence()
+    {
+        if (HasAccountErasurePendingEvidence()) return;
+        string path = $"{AccountErasurePendingPath}.{Guid.NewGuid():N}.tmp";
+        try
         {
-            Load();
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.WriteByte(1);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(path, AccountErasurePendingPath);
+        }
+        finally { File.Delete(path); }
+    }
+
+    // Call only after a validated durable snapshot has been written or read.
+    private void ReconcileAccountErasurePendingEvidence()
+    {
+        if (AccountErasureCheckpoints.Count > 0) EnsureAccountErasurePendingEvidence();
+        else if (HasAccountErasurePendingEvidence()) File.Delete(AccountErasurePendingPath);
+    }
+
+    private void EnsureOptionalAccountErasureStartup()
+    {
+        if (HasAccountErasurePendingEvidence())
+            throw new InvalidOperationException("Community pending account-erasure fences require a valid durable snapshot.");
+    }
+
+    // The local snapshot replacement is atomic. Bind both sides of that replacement
+    // without retaining a second copy of the account. Hold the marker open until
+    // the transaction has ended so a concurrent startup cannot claim a live write.
+    private FileStream BeginAccountErasureWrite(byte[] before)
+    {
+        string path = $"{AccountErasureRecoveryPath}.{Guid.NewGuid():N}.tmp";
+        byte[] after = JsonSerializer.SerializeToUtf8Bytes(CaptureSnapshotLocked(), _jsonOptions);
+        FileStream? marker = null;
+        try
+        {
+            marker = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete);
+            marker.WriteByte(2);
+            marker.Write(SHA256.HashData(before));
+            marker.Write(SHA256.HashData(after));
+            marker.Flush(flushToDisk: true);
+            AccountErasureMarkerPublicationFaultInjector?.Invoke();
+            File.Move(path, AccountErasureRecoveryPath);
+            return marker;
+        }
+        catch (Exception failure)
+        {
+            try
+            {
+                marker?.Dispose();
+                if (marker is not null) File.Delete(path);
+            }
+            catch (Exception cleanupFailure)
+            {
+                _localRollbackFailed = true;
+                throw new AggregateException("Community erasure marker cleanup requires recovery.", failure, cleanupFailure);
+            }
+            throw;
+        }
+        finally { CryptographicOperations.ZeroMemory(after); }
+    }
+
+    private bool TryRecoverAccountErasureSnapshot()
+    {
+        const string failure = "Community account-erasure recovery is required before loading local state.";
+        try { File.GetAttributes(AccountErasureRecoveryPath); }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+
+        try
+        {
+            using (var marker = new FileStream(AccountErasureRecoveryPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                const int size = SHA256.HashSizeInBytes;
+                if (marker.Length != 1 + 2 * size || marker.ReadByte() != 2)
+                    throw new InvalidOperationException(failure);
+                Span<byte> expected = stackalloc byte[2 * size];
+                marker.ReadExactly(expected);
+                byte[] bytes = File.ReadAllBytes(_storagePath);
+                try
+                {
+                    ReadOnlySpan<byte> payload = bytes;
+                    var preamble = System.Text.Encoding.UTF8.Preamble;
+                    if (payload.StartsWith(preamble)) payload = payload[preamble.Length..];
+                    byte[] digest = SHA256.HashData(payload);
+                    if (!expected[..size].SequenceEqual(digest) && !expected[size..].SequenceEqual(digest))
+                        throw new InvalidOperationException(failure);
+                    var snapshot = JsonSerializer.Deserialize<CommunityStoreSnapshot>(payload, _jsonOptions)
+                        ?? throw new InvalidOperationException(failure);
+                    ApplySnapshotLocked(snapshot);
+                    ReconcileAccountErasurePendingEvidence();
+                }
+                finally { CryptographicOperations.ZeroMemory(bytes); }
+            }
+            File.Delete(AccountErasureRecoveryPath);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            throw new InvalidOperationException(failure, ex);
+        }
+    }
+
+    private void EnsureNoAccountErasureRecovery()
+    {
+        try { File.GetAttributes(AccountErasureRecoveryPath); }
+        catch (FileNotFoundException) { return; }
+        catch (DirectoryNotFoundException) { return; }
+        // File.Exists would hide unreadable markers and directory obstructions.
+        throw new InvalidOperationException("Community account-erasure recovery is required before loading or writing local state.");
+    }
+
+    private string? ReadAccountErasureRollbackSource()
+    {
+        try { return File.ReadAllText(_storagePath, System.Text.Encoding.UTF8); }
+        catch (FileNotFoundException) { return null; }
+    }
+
+    private void RestoreAccountErasureBaseline(byte[] before)
+    {
+        string baseline = System.Text.Encoding.UTF8.GetString(before);
+        string? current = ReadAccountErasureRollbackSource();
+        if (StringComparer.Ordinal.Equals(current, baseline)) return;
+        if (current is not null)
+        {
+            bool corrupt = false;
+            try { using var document = JsonDocument.Parse(current); }
+            catch (JsonException) { corrupt = true; }
+            if (!corrupt)
+                throw new InvalidDataException("Community snapshot changed during erasure; rollback cannot overwrite it.");
+        }
+
+        // Restore only a missing or syntactically corrupt precommit snapshot.
+        // Do not retain a plaintext backup or clobber a normal writer's temp file.
+        string tempPath = $"{_storagePath}.erasure-rollback-{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(System.Text.Encoding.UTF8.GetPreamble());
+                stream.Write(before);
+                stream.Flush(flushToDisk: true);
+            }
+            if (!StringComparer.Ordinal.Equals(current, ReadAccountErasureRollbackSource()))
+                throw new InvalidDataException("Community snapshot changed during erasure rollback.");
+            File.Move(tempPath, _storagePath, overwrite: current is not null);
+        }
+        catch (Exception failure)
+        {
+            try { File.Delete(tempPath); }
+            catch (Exception cleanupFailure) { throw new AggregateException(failure, cleanupFailure); }
             throw;
         }
     }
@@ -523,9 +776,16 @@ public sealed class CommunityStore : IDisposable
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(_storagePath)!);
+        if (AccountErasureCheckpoints.Count > 0) EnsureAccountErasurePendingEvidence();
         var tempPath = $"{_storagePath}.tmp";
-        File.WriteAllText(tempPath, JsonSerializer.Serialize(snapshot, _jsonOptions), System.Text.Encoding.UTF8);
+        using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(System.Text.Encoding.UTF8.GetPreamble());
+            JsonSerializer.Serialize(stream, snapshot, _jsonOptions);
+            stream.Flush(flushToDisk: true);
+        }
         File.Move(tempPath, _storagePath, true);
+        ReconcileAccountErasurePendingEvidence();
     }
 
     // Multi-part Campaign operations share one primary revision.
@@ -725,14 +985,18 @@ public sealed class CommunityStore : IDisposable
                 .OrderBy(static user => user.UserId, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(static user => user.UserId, static user => user.AccountIncarnationId!, StringComparer.OrdinalIgnoreCase),
             CampaignInviteAttempts: CampaignInviteAttemptsByUserId.ToDictionary(
-                static item => item.Key, static item => item.Value, StringComparer.OrdinalIgnoreCase));
+                static item => item.Key, static item => item.Value, StringComparer.OrdinalIgnoreCase),
+            AccountErasureCheckpoints: AccountErasureCheckpoints.Count == 0 ? null
+                : AccountErasureCheckpoints.Values.OrderBy(static item => item.OperationId, StringComparer.Ordinal).ToArray());
 
     private void Load()
     {
         lock (Gate)
         {
+            if (TryRecoverAccountErasureSnapshot()) return;
             if (!File.Exists(_storagePath))
             {
+                EnsureOptionalAccountErasureStartup();
                 _logger.LogInformation("CommunityStore starting with an empty durable state at {StoragePath}.", _storagePath);
                 return;
             }
@@ -743,6 +1007,7 @@ public sealed class CommunityStore : IDisposable
                 var snapshot = JsonSerializer.Deserialize<CommunityStoreSnapshot>(snapshotJson, _jsonOptions)
                     ?? throw new InvalidOperationException($"Unable to deserialize community store snapshot: {_storagePath}");
                 ApplySnapshotLocked(snapshot);
+                ReconcileAccountErasurePendingEvidence();
                 _logger.LogInformation(
                     "CommunityStore loaded {UserCount} users, {GroupCount} groups, and {SessionCount} sponsor sessions from {StoragePath}.",
                     UsersById.Count,
@@ -752,6 +1017,7 @@ public sealed class CommunityStore : IDisposable
             }
             catch (JsonException ex)
             {
+                EnsureOptionalAccountErasureStartup();
                 ApplySnapshotLocked(new CommunityStoreSnapshot(
                     Users: [],
                     Groups: [],
@@ -787,6 +1053,12 @@ public sealed class CommunityStore : IDisposable
 
     private void ApplySnapshotLocked(CommunityStoreSnapshot snapshot)
     {
+        AccountErasureCheckpoints.Clear();
+        foreach (CommunityAccountErasureCheckpoint checkpoint in snapshot.AccountErasureCheckpoints ?? [])
+        {
+            checkpoint.Validate();
+            AccountErasureCheckpoints.Add(checkpoint.OperationId, checkpoint);
+        }
         ValidateRunnerGrantReviews(snapshot.RunnerGrantReviews);
         CampaignInviteAttemptsByUserId.Clear();
         foreach (var item in snapshot.CampaignInviteAttempts ?? new Dictionary<string, CampaignInviteAttemptWindow>())
@@ -1256,7 +1528,9 @@ internal sealed record CommunityStoreSnapshot(
     IReadOnlyDictionary<string, CampaignInviteAttemptWindow>? CampaignInviteAttempts = null,
     IReadOnlyList<RunnerBriefSnapshot>? RunnerBriefs = null,
     IReadOnlyList<RunnerGrantReviewBinding>? RunnerGrantReviews = null,
-    IReadOnlyDictionary<string, string>? AccountIncarnations = null);
+    IReadOnlyDictionary<string, string>? AccountIncarnations = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<CommunityAccountErasureCheckpoint>? AccountErasureCheckpoints = null);
 
 internal sealed record CampaignCollaborationTransactionSnapshot(
     IReadOnlyList<HubUserDto> Users,

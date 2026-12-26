@@ -35,6 +35,7 @@ public sealed class AccountService
         HubUserDto result;
         using (_store.Enter())
         {
+            _store.EnsureSubjectNotErasingLocked(subjectId);
             if (_store.UserIdBySubjectId.TryGetValue(subjectId, out var existingUserId)
                 && _store.UsersById.TryGetValue(existingUserId, out var existing))
             {
@@ -97,6 +98,7 @@ public sealed class AccountService
         bool changed;
         using (_store.Enter())
         {
+            _store.EnsureSubjectNotErasingLocked(normalizedSubjectId);
             if (_store.UserIdBySubjectId.TryGetValue(normalizedSubjectId, out var existingUserId)
                 && _store.UsersById.TryGetValue(existingUserId, out var existing))
             {
@@ -207,6 +209,7 @@ public sealed class AccountService
         _store.EnsureAccountErasureSupported();
         using (_store.Enter())
         {
+            _store.EnsureSubjectNotErasingLocked(subjectId);
             HubUserDto? user = GetBySubject(subjectId);
             if (user is null || user.AccountIncarnationId is not null)
                 return user;
@@ -232,6 +235,7 @@ public sealed class AccountService
         _store.EnsureAccountErasureSupported();
         using (_store.Enter())
         {
+            _store.EnsureSubjectNotErasingLocked(expected.SubjectId);
             HubUserDto? current = GetBySubject(expected.SubjectId);
             if (string.IsNullOrWhiteSpace(expected.AccountIncarnationId)
                 || current is null
