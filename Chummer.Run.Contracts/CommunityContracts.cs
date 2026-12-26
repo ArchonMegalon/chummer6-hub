@@ -16,6 +16,11 @@ public sealed record HubUserDto(
     DateTimeOffset UpdatedAtUtc)
 {
     public string Email { get; init; } = string.Empty;
+
+    // Assigned on creation (or lazily before the first erasure of a legacy row).
+    // A deterministic subject/user ID and a timestamp are not incarnation evidence.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? AccountIncarnationId { get; init; }
 }
 
 public sealed record UpsertHubUserProfileRequest(

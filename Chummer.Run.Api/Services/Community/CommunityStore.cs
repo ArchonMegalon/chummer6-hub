@@ -719,6 +719,11 @@ public sealed class CommunityStore : IDisposable
             CampaignTeardowns: CampaignTeardownsByIdempotencyKey.Values
                 .OrderBy(static item => item.Key, StringComparer.Ordinal)
                 .ToArray(),
+            // The account lifetime is private store state. Never require clients
+            // to round-trip it in a profile or expose it on the public DTO.
+            AccountIncarnations: UsersById.Values.Where(static user => user.AccountIncarnationId is not null)
+                .OrderBy(static user => user.UserId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(static user => user.UserId, static user => user.AccountIncarnationId!, StringComparer.OrdinalIgnoreCase),
             CampaignInviteAttempts: CampaignInviteAttemptsByUserId.ToDictionary(
                 static item => item.Key, static item => item.Value, StringComparer.OrdinalIgnoreCase));
 
@@ -897,7 +902,9 @@ public sealed class CommunityStore : IDisposable
 
         foreach (var user in snapshot.Users ?? Array.Empty<HubUserDto>())
         {
-            UsersById[user.UserId] = user;
+            UsersById[user.UserId] = snapshot.AccountIncarnations?.TryGetValue(user.UserId, out var incarnation) == true
+                ? user with { AccountIncarnationId = incarnation }
+                : user;
             foreach (var subject in new[] { user.SubjectId }.Concat(user.LinkedPrincipals ?? Array.Empty<string>()))
             {
                 var normalized = AccountService.NormalizeOptional(subject);
@@ -1248,7 +1255,8 @@ internal sealed record CommunityStoreSnapshot(
     HubArtifactStoreBackupPackage? CampaignArtifactRegistry = null,
     IReadOnlyDictionary<string, CampaignInviteAttemptWindow>? CampaignInviteAttempts = null,
     IReadOnlyList<RunnerBriefSnapshot>? RunnerBriefs = null,
-    IReadOnlyList<RunnerGrantReviewBinding>? RunnerGrantReviews = null);
+    IReadOnlyList<RunnerGrantReviewBinding>? RunnerGrantReviews = null,
+    IReadOnlyDictionary<string, string>? AccountIncarnations = null);
 
 internal sealed record CampaignCollaborationTransactionSnapshot(
     IReadOnlyList<HubUserDto> Users,

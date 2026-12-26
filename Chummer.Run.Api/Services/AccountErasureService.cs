@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Chummer.Run.Api.Services.Community;
 using Chummer.Run.Api.Services.Support;
+using Chummer.Run.Contracts.Community;
 using Chummer.Run.Contracts.Identity;
 using Chummer.Run.Contracts.Privacy;
 
@@ -62,86 +63,103 @@ public sealed class AccountErasureService : IAccountErasureService
         // are too late when only part of the deployment has moved to Teable.
         _community.EnsureAccountErasureSupported();
         _auxiliary.EnsureAccountErasureSupported();
-        string? userId = _accounts.GetBySubject(normalizedSubject)?.UserId;
         byte[] hmacKey = ResolveReceiptKey();
         try
         {
-            DateTimeOffset startedAtUtc = _timeProvider.GetUtcNow();
             string subjectKey = Hash(hmacKey, "subject", normalizedSubject);
-            string? userKey = userId is null ? null : Hash(hmacKey, "user", userId);
+            AccountErasureJournalEntry? previous = _journal.Find(subjectKey);
+            // A subject-only command cannot distinguish a retry from a new Identity
+            // incarnation, even when no Hub profile has been recreated yet.
+            if (previous?.Stage == AccountErasureJournalStage.Completed)
+                throw Conflict("A completed erasure cannot authorize another subject-only request. An incarnation-bound erasure contract is required.");
+            if (previous?.Stage == AccountErasureJournalStage.IdentityPending)
+                throw Conflict("Pending Identity erasure requires an incarnation-bound provider contract before recovery.");
+
+            HubUserDto? account = previous is null
+                ? _accounts.GetAccountForNewErasure(normalizedSubject)
+                : _accounts.GetBySubject(normalizedSubject);
+            if (account is null || string.IsNullOrWhiteSpace(account.AccountIncarnationId))
+                throw Conflict("Account erasure cannot establish the current account incarnation.");
+
+            string userKey = Hash(hmacKey, "user", account.UserId);
+            string incarnationKey = Hash(hmacKey, "account-incarnation", account.UserId, account.AccountIncarnationId);
+            if (previous is not null
+                && (previous.OperationId is null
+                    || previous.UserKeySha256 != userKey
+                    || previous.AccountIncarnationKeySha256 != incarnationKey))
+                throw Conflict("The pending erasure belongs to an unknown or different account incarnation.");
+
             AccountErasureJournalEntry journalEntry = _journal.Begin(
-                subjectKey,
-                userKey,
-                startedAtUtc);
-            if (journalEntry.Stage == AccountErasureJournalStage.Completed)
+                subjectKey, userKey, _timeProvider.GetUtcNow(), incarnationKey);
+            if (!journalEntry.Components.Any(static component => component.Component == "hosted_build_workspaces"))
             {
-                return ToResponse(journalEntry);
+                if (journalEntry.HostedBuildAttemptedAtUtc is not null)
+                    throw Conflict("Hosted Build erasure has an unknown outcome and cannot be replayed by subject.");
+                journalEntry = _journal.MarkExternalAttempt(
+                    subjectKey, journalEntry.OperationId!, identity: false, _timeProvider.GetUtcNow());
+                HostedBuildAccountErasureResult hosted =
+                    await _hostedBuild.EraseOwnerWorkspacesAsync(normalizedSubject, cancellationToken);
+                RequireReceipt(hosted.ReceiptSha256, "Hosted Build");
+                journalEntry = _journal.RecordComponent(
+                    subjectKey,
+                    new AccountErasureComponentReceipt(
+                        Component: "hosted_build_workspaces",
+                        Completed: true,
+                        RecordsRemoved: hosted.WorkspaceRowsRemoved,
+                        ReceiptSha256: hosted.ReceiptSha256.ToLowerInvariant()),
+                    _timeProvider.GetUtcNow(), journalEntry.OperationId);
             }
-            // Identity is deliberately last. If any first-party data plane fails, the caller
-            // retains an authenticated session and can safely retry the idempotent sequence.
-            HostedBuildAccountErasureResult hosted =
-                await _hostedBuild.EraseOwnerWorkspacesAsync(normalizedSubject, cancellationToken);
-            RequireReceipt(hosted.ReceiptSha256, "Hosted Build");
-            journalEntry = _journal.RecordComponent(
-                subjectKey,
-                new AccountErasureComponentReceipt(
-                    Component: "hosted_build_workspaces",
-                    Completed: true,
-                    RecordsRemoved: hosted.WorkspaceRowsRemoved,
-                    ReceiptSha256: hosted.ReceiptSha256.ToLowerInvariant()),
-                _timeProvider.GetUtcNow());
 
-            SupportReporterErasureResult support = _support.EraseReporter(userId, normalizedSubject);
-            journalEntry = _journal.RecordComponent(
-                subjectKey,
-                new AccountErasureComponentReceipt(
-                    Component: "support",
-                    Completed: true,
-                    RecordsRemoved: support.CasesRemoved + support.IndexRecordsRemoved,
-                    ReceiptSha256: Hash(
-                        hmacKey,
-                        "support",
-                        support.CasesRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                        support.IndexRecordsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture))),
-                _timeProvider.GetUtcNow());
+            _accounts.EraseAccountIncarnation(account, () =>
+            {
+                SupportReporterErasureResult support = _support.EraseReporter(account.UserId, normalizedSubject);
+                journalEntry = _journal.RecordComponent(
+                    subjectKey,
+                    new AccountErasureComponentReceipt(
+                        Component: "support",
+                        Completed: true,
+                        RecordsRemoved: support.CasesRemoved + support.IndexRecordsRemoved,
+                        ReceiptSha256: Hash(
+                            hmacKey,
+                            "support",
+                            support.CasesRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                            support.IndexRecordsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+                    _timeProvider.GetUtcNow(), journalEntry.OperationId);
 
-            AccountAuxiliaryDataErasureResult auxiliary = _auxiliary.Erase(userId, normalizedSubject);
-            journalEntry = _journal.RecordComponent(
-                subjectKey,
-                new AccountErasureComponentReceipt(
-                    Component: "first_party_auxiliary_stores",
-                    Completed: true,
-                    RecordsRemoved: auxiliary.RecordsRemoved,
-                    ReceiptSha256: Hash(
-                        hmacKey,
-                        "auxiliary",
-                        string.Join('|', auxiliary.RecordsRemovedByComponent
-                            .OrderBy(static pair => pair.Key, StringComparer.Ordinal)
-                            .Select(static pair => $"{pair.Key}:{pair.Value}")))),
-                _timeProvider.GetUtcNow());
+                AccountAuxiliaryDataErasureResult auxiliary = _auxiliary.Erase(account.UserId, normalizedSubject);
+                journalEntry = _journal.RecordComponent(
+                    subjectKey,
+                    new AccountErasureComponentReceipt(
+                        Component: "first_party_auxiliary_stores",
+                        Completed: true,
+                        RecordsRemoved: auxiliary.RecordsRemoved,
+                        ReceiptSha256: Hash(
+                            hmacKey,
+                            "auxiliary",
+                            string.Join('|', auxiliary.RecordsRemovedByComponent
+                                .OrderBy(static pair => pair.Key, StringComparer.Ordinal)
+                                .Select(static pair => $"{pair.Key}:{pair.Value}")))),
+                    _timeProvider.GetUtcNow(), journalEntry.OperationId);
 
-            CommunityAccountErasureResult community = _community.Erase(normalizedSubject, userId);
-            journalEntry = _journal.RecordComponent(
-                subjectKey,
-                new AccountErasureComponentReceipt(
-                    Component: "community",
-                    Completed: true,
-                    RecordsRemoved: community.RecordsRemoved,
-                    ReceiptSha256: Hash(
-                        hmacKey,
-                        "community",
-                        community.RecordsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                        community.OwnedGroupsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                        community.PlayAuthorizationRecordsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture))),
-                _timeProvider.GetUtcNow());
+                CommunityAccountErasureResult community = _community.Erase(normalizedSubject, account.UserId);
+                journalEntry = _journal.RecordComponent(
+                    subjectKey,
+                    new AccountErasureComponentReceipt(
+                        Component: "community",
+                        Completed: true,
+                        RecordsRemoved: community.RecordsRemoved,
+                        ReceiptSha256: Hash(
+                            hmacKey,
+                            "community",
+                            community.RecordsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                            community.OwnedGroupsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                            community.PlayAuthorizationRecordsRemoved.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+                    _timeProvider.GetUtcNow(), journalEntry.OperationId);
 
-            journalEntry = _journal.MarkIdentityPending(
-                subjectKey,
-                normalizedSubject,
-                _timeProvider.GetUtcNow());
-            IdentitySubjectErasureResponse identity =
-                await _identity.EraseSubjectAsync(normalizedSubject, cancellationToken);
-            return CompleteIdentity(journalEntry, identity, hmacKey);
+                journalEntry = _journal.MarkIdentityPending(
+                    subjectKey, normalizedSubject, _timeProvider.GetUtcNow(), journalEntry.OperationId);
+            });
+            return await DispatchIdentityAsync(journalEntry, normalizedSubject, hmacKey, cancellationToken);
         }
         finally
         {
@@ -149,11 +167,12 @@ public sealed class AccountErasureService : IAccountErasureService
         }
     }
 
-    internal async Task RecoverPendingIdentityAsync(
+    internal Task RecoverPendingIdentityAsync(
         PendingIdentityAccountErasure pending,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pending);
+        cancellationToken.ThrowIfCancellationRequested();
         byte[] hmacKey = ResolveReceiptKey();
         try
         {
@@ -164,20 +183,48 @@ public sealed class AccountErasureService : IAccountErasureService
             }
 
             AccountErasureJournalEntry? current = _journal.Find(subjectKey);
-            if (current?.Stage == AccountErasureJournalStage.Completed)
-            {
-                return;
-            }
+            if (pending.Entry.OperationId is null || current is null || current.OperationId != pending.Entry.OperationId
+                || pending.Entry.Stage != AccountErasureJournalStage.IdentityPending)
+                throw Conflict("The queued erasure operation is missing, legacy, or superseded.");
+            if (current.Stage == AccountErasureJournalStage.Completed)
+                return Task.CompletedTask;
 
-            IdentitySubjectErasureResponse identity =
-                await _identity.EraseSubjectAsync(pending.SubjectId, cancellationToken);
-            CompleteIdentity(current ?? pending.Entry, identity, hmacKey);
+            // Even an unattempted Hub operation cannot establish that Identity
+            // has not independently removed and recreated this deterministic ID.
+            // Keep the durable row for reconciliation; never guess from absence
+            // of a Hub profile or from the outcome of an earlier HTTP request.
+            _journal.DelayIdentityRecovery(subjectKey, _timeProvider.GetUtcNow(), current.OperationId);
+            throw Conflict("Pending Identity erasure requires an incarnation-bound provider contract before recovery.");
         }
         finally
         {
             CryptographicOperations.ZeroMemory(hmacKey);
         }
     }
+
+    private async Task<CurrentAccountErasureResponse> DispatchIdentityAsync(
+        AccountErasureJournalEntry entry,
+        string subjectId,
+        byte[] hmacKey,
+        CancellationToken cancellationToken)
+    {
+        if (entry.OperationId is null || entry.AccountIncarnationKeySha256 is null
+            || entry.Stage != AccountErasureJournalStage.IdentityPending)
+            throw Conflict("The pending Identity erasure has no reliable incarnation binding.");
+        if (_accounts.GetBySubject(subjectId) is not null)
+            throw Conflict("A live account now uses the pending erasure subject.");
+        if (entry.IdentityAttemptedAtUtc is not null)
+            throw Conflict("Identity erasure has an unknown outcome and cannot be replayed by subject.");
+
+        entry = _journal.MarkExternalAttempt(
+            entry.SubjectKeySha256, entry.OperationId, identity: true, _timeProvider.GetUtcNow());
+        IdentitySubjectErasureResponse identity =
+            await _identity.EraseSubjectAsync(subjectId, cancellationToken);
+        return CompleteIdentity(entry, identity, hmacKey);
+    }
+
+    private static HubRequestAuthException Conflict(string detail)
+        => new(StatusCodes.Status409Conflict, detail);
 
     private CurrentAccountErasureResponse CompleteIdentity(
         AccountErasureJournalEntry journalEntry,
@@ -201,6 +248,8 @@ public sealed class AccountErasureService : IAccountErasureService
             "account-erasure",
             journalEntry.SubjectKeySha256,
             journalEntry.UserKeySha256 ?? "none",
+            journalEntry.OperationId ?? "legacy",
+            journalEntry.AccountIncarnationKeySha256 ?? "unknown",
             erasedAtUtc.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
             string.Join('|', components.Select(static component =>
                 $"{component.Component}:{component.RecordsRemoved}:{component.ReceiptSha256}")));
@@ -208,7 +257,8 @@ public sealed class AccountErasureService : IAccountErasureService
             journalEntry.SubjectKeySha256,
             identityComponent,
             erasedAtUtc,
-            receiptSha256);
+            receiptSha256,
+            journalEntry.OperationId);
         return ToResponse(completed);
     }
 

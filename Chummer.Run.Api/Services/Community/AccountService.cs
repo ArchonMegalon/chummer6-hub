@@ -71,6 +71,7 @@ public sealed class AccountService
                     UpdatedAtUtc: now)
                 {
                     Email = string.Empty,
+                    AccountIncarnationId = Guid.NewGuid().ToString("N"),
                 };
                 _store.UserIdBySubjectId[subjectId] = created.UserId;
                 _store.UsersById[created.UserId] = created;
@@ -146,6 +147,7 @@ public sealed class AccountService
                     UpdatedAtUtc: now)
                 {
                     Email = normalizedEmail,
+                    AccountIncarnationId = Guid.NewGuid().ToString("N"),
                 };
                 _store.UserIdBySubjectId[normalizedSubjectId] = createdUser.UserId;
                 _store.UsersById[createdUser.UserId] = createdUser;
@@ -195,6 +197,51 @@ public sealed class AccountService
         using (_store.Enter())
         {
             return _store.UsersById.TryGetValue(normalized, out var user) ? user : null;
+        }
+    }
+
+    // Only a new erasure operation may initialize a legacy account. Never infer
+    // the incarnation of an existing journal operation from today's account row.
+    internal HubUserDto? GetAccountForNewErasure(string subjectId)
+    {
+        _store.EnsureAccountErasureSupported();
+        using (_store.Enter())
+        {
+            HubUserDto? user = GetBySubject(subjectId);
+            if (user is null || user.AccountIncarnationId is not null)
+                return user;
+
+            HubUserDto updated = user with { AccountIncarnationId = Guid.NewGuid().ToString("N") };
+            _store.UsersById[user.UserId] = updated;
+            try
+            {
+                _store.PersistLocked();
+            }
+            catch
+            {
+                _store.UsersById[user.UserId] = user;
+                throw;
+            }
+            return updated;
+        }
+    }
+
+    internal void EraseAccountIncarnation(HubUserDto expected, Action erase)
+    {
+        ArgumentNullException.ThrowIfNull(erase);
+        _store.EnsureAccountErasureSupported();
+        using (_store.Enter())
+        {
+            HubUserDto? current = GetBySubject(expected.SubjectId);
+            if (string.IsNullOrWhiteSpace(expected.AccountIncarnationId)
+                || current is null
+                || current.UserId != expected.UserId
+                || current.AccountIncarnationId != expected.AccountIncarnationId)
+                throw new InvalidOperationException("Account incarnation changed before local erasure.");
+
+            // Keep account creation and the synchronous local erasure in the same
+            // store critical section. No provider calls or awaits belong here.
+            erase();
         }
     }
 

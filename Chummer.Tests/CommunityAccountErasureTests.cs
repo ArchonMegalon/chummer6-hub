@@ -11,6 +11,55 @@ public sealed class CommunityAccountErasureTests
 {
     private static readonly DateTimeOffset Baseline = new(2026, 8, 12, 12, 0, 0, TimeSpan.Zero);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Account_incarnation_survives_updates_and_reload_but_changes_on_recreation(bool profileCreation)
+    {
+        using Fixture fixture = new();
+        var accounts = new AccountService(fixture.Store);
+        HubUserDto original = profileCreation
+            ? accounts.UpsertProfile(new UpsertHubUserProfileRequest("subject-delete", "Original"))
+            : accounts.EnsureUser("subject-delete", "Original", "same@example.invalid");
+        Assert.False(string.IsNullOrWhiteSpace(original.AccountIncarnationId));
+        string json = System.Text.Json.JsonSerializer.Serialize(original, System.Text.Json.JsonSerializerOptions.Web);
+        Assert.DoesNotContain("accountIncarnationId", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(original.AccountIncarnationId, json, StringComparison.Ordinal);
+        Assert.Equal(original.AccountIncarnationId, accounts.EnsureUser("subject-delete", "Updated").AccountIncarnationId);
+        Assert.Equal(original.AccountIncarnationId, accounts.UpsertProfile(new UpsertHubUserProfileRequest("subject-delete", "Profile")).AccountIncarnationId);
+        Assert.Equal(original.AccountIncarnationId, accounts.UpdateGroupMemberships(original.UserId, []).AccountIncarnationId);
+        Assert.Equal(original.AccountIncarnationId, new AccountService(fixture.Reload()).GetBySubject("subject-delete")?.AccountIncarnationId);
+
+        fixture.Service.Erase(original.SubjectId);
+        HubUserDto recreated = profileCreation
+            ? accounts.UpsertProfile(new UpsertHubUserProfileRequest("subject-delete", "Recreated"))
+            : accounts.EnsureUser("subject-delete", "Recreated", "same@example.invalid");
+        Assert.NotEqual(original.AccountIncarnationId, recreated.AccountIncarnationId);
+        Assert.Equal(recreated.AccountIncarnationId, new AccountService(fixture.Reload()).GetBySubject("subject-delete")?.AccountIncarnationId);
+    }
+
+    [Fact]
+    public void Legacy_account_is_not_assigned_an_incarnation_on_read_but_new_erasure_persists_one()
+    {
+        using Fixture fixture = new();
+        HubUserDto legacy = User("user-legacy", "subject-legacy", []);
+        fixture.Store.UsersById[legacy.UserId] = legacy;
+        fixture.Store.UserIdBySubjectId[legacy.SubjectId] = legacy.UserId;
+        fixture.Store.PersistLocked();
+        Assert.DoesNotContain("accountIncarnationId", File.ReadAllText(fixture.StoragePath), StringComparison.Ordinal);
+        var accounts = new AccountService(fixture.Reload());
+        Assert.Null(accounts.GetBySubject(legacy.SubjectId)?.AccountIncarnationId);
+
+        HubUserDto initialized = Assert.IsType<HubUserDto>(accounts.GetAccountForNewErasure(legacy.SubjectId));
+
+        Assert.Equal(legacy.UserId, initialized.UserId);
+        Assert.Equal(legacy.CreatedAtUtc, initialized.CreatedAtUtc);
+        Assert.Equal(legacy.UpdatedAtUtc, initialized.UpdatedAtUtc);
+        Assert.False(string.IsNullOrWhiteSpace(initialized.AccountIncarnationId));
+        Assert.Equal(initialized.AccountIncarnationId, accounts.GetAccountForNewErasure(legacy.SubjectId)?.AccountIncarnationId);
+        Assert.Equal(initialized.AccountIncarnationId, new AccountService(fixture.Reload()).GetBySubject(legacy.SubjectId)?.AccountIncarnationId);
+    }
+
     [Fact]
     public void Erase_removes_owned_and_personal_graph_but_preserves_unrelated_members()
     {
