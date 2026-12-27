@@ -137,6 +137,9 @@
     <Compile Include="..\Chummer.Tests\CampaignSpineGuardrailTests.cs" Link="CampaignSpineGuardrailTests.cs" />
     <Compile Include="..\Chummer.Tests\CampaignSpineServiceReceiptEnvelopeTests.cs" Link="CampaignSpineServiceReceiptEnvelopeTests.cs" />
     <Compile Include="..\Chummer.Tests\LedgerServiceTests.cs" Link="LedgerServiceTests.cs" />
+    <Compile Include="..\Chummer.Tests\PublicCanonFileLoaderTests.cs" Link="PublicCanonFileLoaderTests.cs" />
+    <Compile Include="..\Chummer.Tests\PublicFlagshipCoverageServiceTests.cs" Link="PublicFlagshipCoverageServiceTests.cs" />
+    <Compile Include="..\Chummer.Tests\PublicSignalProjectionServiceTests.cs" Link="PublicSignalProjectionServiceTests.cs" />
     <Compile Include="..\Chummer.Tests\PublicProjectionSnapshotServiceTests.cs" Link="PublicProjectionSnapshotServiceTests.cs" />
     <Compile Include="..\Chummer.Tests\PublicReleaseManifestServiceTests.cs" Link="PublicReleaseManifestServiceTests.cs" />
     <Compile Include="..\Chummer.Tests\ReleaseProofEvidenceTestData.cs" Link="ReleaseProofEvidenceTestData.cs" />

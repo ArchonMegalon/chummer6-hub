@@ -195,8 +195,8 @@
       },
       "YamlDotNet": {
         "type": "Transitive",
-        "resolved": "16.3.0",
-        "contentHash": "SgMOdxbz8X65z8hraIs6hOEdnkH6hESTAIUa7viEngHOYaH+6q5XJmwr1+yb9vJpNQ19hCQY69xbFsLtXpobQA=="
+        "resolved": "18.1.2",
+        "contentHash": "tICOyA2dfHxfaz1zYUQuos988sMUk/EMjmZ+BR97Y0I6vdjwSdAsIiZM5ev8abxYc+8Sbej1mYCYT2J3sjJ98w=="
       },
       "chummer.campaign.contracts": {
         "type": "Project",
@@ -223,7 +223,7 @@
           "Chummer.Storage.Teable": "[1.0.0, )",
           "Chummer.World.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
           "Npgsql": "[10.0.3, )",
-          "YamlDotNet": "[16.3.0, )"
+          "YamlDotNet": "[18.1.2, )"
         }
       },
       "chummer.run.contracts": {
@@ -443,8 +443,8 @@
       },
       "YamlDotNet": {
         "type": "Transitive",
-        "resolved": "16.3.0",
-        "contentHash": "SgMOdxbz8X65z8hraIs6hOEdnkH6hESTAIUa7viEngHOYaH+6q5XJmwr1+yb9vJpNQ19hCQY69xbFsLtXpobQA=="
+        "resolved": "18.1.2",
+        "contentHash": "tICOyA2dfHxfaz1zYUQuos988sMUk/EMjmZ+BR97Y0I6vdjwSdAsIiZM5ev8abxYc+8Sbej1mYCYT2J3sjJ98w=="
       },
       "chummer.campaign.contracts": {
         "type": "Project",
@@ -471,7 +471,7 @@
           "Chummer.Storage.Teable": "[1.0.0, )",
           "Chummer.World.Contracts": "[0.1.2-packageplane.20261125.sh6b6b1a95, )",
           "Npgsql": "[10.0.3, )",
-          "YamlDotNet": "[16.3.0, )"
+          "YamlDotNet": "[18.1.2, )"
         }
       },
       "chummer.run.contracts": {
