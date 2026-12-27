@@ -491,7 +491,6 @@ def _body_projection(
         _validate_rendered_release_fields(text, projection, source=source)
     if (
         native_payload is not None
-        and native_payload is not candidate
         and _is_release_manifest_route(source)
     ):
         _validate_native_manifest_claims(native_payload, projection, source=source)
@@ -685,6 +684,16 @@ def _validate_native_manifest_claims(
             drift.append(projection_field)
 
     artifact_fields = [field for field in ("downloads", "artifacts") if field in payload]
+    handoff = projection["artifactHandoff"]
+    if handoff is not None:
+        native_field = (
+            "downloads" if source.rstrip("/").lower().endswith("/releases.json")
+            else "artifacts"
+        )
+        if native_field not in payload:
+            raise ConvergenceError(
+                f"{source}: artifactHandoff requires native {native_field} rows"
+            )
     for field in artifact_fields:
         artifacts = payload[field]
         if not isinstance(artifacts, list):
@@ -698,6 +707,11 @@ def _validate_native_manifest_claims(
                     f"{source}: native {field}[{index}] must be an object"
                 )
             rows.append(artifact)
+
+        if handoff is not None:
+            _validate_native_artifact_handoff(
+                rows, handoff, source=f"{source}: native {field}"
+            )
 
         if rows:
             platforms: list[str] = []
@@ -792,17 +806,103 @@ def _native_artifact_string(
     present = [alias for alias in aliases if alias in artifact]
     if not present:
         raise ConvergenceError(f"{source}: missing {aliases[0]}")
-    values = [artifact[alias] for alias in present]
-    if any(
-        not isinstance(value, str)
-        or not value
-        or value != value.strip()
-        for value in values
-    ):
-        raise ConvergenceError(f"{source}: {present[0]} must be a canonical string")
+    values = []
+    for alias in present:
+        value = artifact[alias]
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise ConvergenceError(f"{source}: {alias} must be a canonical string")
+        values.append(value)
     if any(value != values[0] for value in values[1:]):
         raise ConvergenceError(f"{source}: contradictory {present[0]} aliases")
     return values[0]
+
+
+def _validate_native_artifact_handoff(
+    rows: Sequence[Mapping[str, Any]],
+    handoff: Mapping[str, Any],
+    *,
+    source: str,
+) -> None:
+    # These are byte/identity claims carried by both native manifest formats.
+    required_aliases = {
+        "artifactId": ("artifactId", "id"),
+        "head": ("head", "headId"),
+        "rid": ("rid",),
+        "arch": ("arch",),
+        "sha256": ("sha256",),
+        "downloadUrl": ("downloadUrl", "url"),
+        "releaseVersion": ("releaseVersion", "version"),
+        "channel": ("channel", "channelId"),
+        "artifactAccessClass": ("installAccessClass", "artifactAccessClass"),
+    }
+    # Older native rows omit these handoff-only claims. If supplied, they must
+    # agree too; neither an installer route nor a URL is rebased to source.
+    optional_fields = (
+        "signingRequirement",
+        "sourcePublicationState",
+        "releaseScopeDecisionSha256",
+        "publicInstallRoute",
+    )
+    identities: set[str] = set()
+    matching_rows: list[dict[str, Any]] = []
+    for index, artifact in enumerate(rows):
+        row_source = f"{source}[{index}]"
+        claims = {
+            field: _native_artifact_string(artifact, aliases, source=row_source)
+            for field, aliases in required_aliases.items()
+        }
+        # Resolve canonical platform IDs separately from human display labels.
+        # An explicit OS or RID in either field must agree with the signed-off
+        # handoff. A platform substring in an arbitrary ID proves nothing.
+        platform = _native_artifact_string(
+            artifact, ("platformId",) if "platformId" in artifact else ("platform",),
+            source=row_source,
+        )
+        claims["platform"] = _platform_family(platform) or platform
+        if claims["artifactId"] == handoff["artifactId"]:
+            accepted_platforms = {
+                handoff["platform"], handoff["rid"],
+                f'{handoff["platform"]}-{handoff["arch"]}',
+            }
+            if platform not in accepted_platforms:
+                raise ConvergenceError(f"{row_source}: artifactHandoff platform mismatch")
+            claims["platform"] = handoff["platform"]
+        if "platformId" in artifact and "platform" in artifact:
+            display = _native_artifact_string(artifact, ("platform",), source=row_source)
+            if (claims["artifactId"] == handoff["artifactId"]
+                    and re.fullmatch(r"[a-zA-Z0-9._-]+", display)
+                    and display.casefold() not in accepted_platforms):
+                raise ConvergenceError(f"{row_source}: contradictory platform aliases")
+        size = artifact.get("sizeBytes")
+        if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+            raise ConvergenceError(f"{row_source}: sizeBytes must be a positive integer")
+        claims["sizeBytes"] = size
+        if not SHA256_PATTERN.fullmatch(claims["sha256"]):
+            raise ConvergenceError(f"{row_source}: sha256 must be a canonical SHA-256")
+        for field in optional_fields:
+            if field in artifact:
+                claims[field] = _native_artifact_string(
+                    artifact, (field,), source=row_source
+                )
+        artifact_id = claims["artifactId"]
+        if artifact_id in identities:
+            raise ConvergenceError(f"{row_source}: duplicate artifactId")
+        identities.add(artifact_id)
+        if artifact_id == handoff["artifactId"]:
+            matching_rows.append(claims)
+
+    if len(matching_rows) != 1:
+        raise ConvergenceError(
+            f"{source}: artifactHandoff must identify exactly one native artifactId"
+        )
+    differing = [
+        field for field, value in matching_rows[0].items() if value != handoff[field]
+    ]
+    if differing:
+        raise ConvergenceError(
+            f"{source}: native body/releaseTruth drift: artifactHandoff "
+            f"{', '.join(sorted(differing))}"
+        )
 
 
 def extract_route_projection(
