@@ -17,9 +17,21 @@ public interface IIdentityAccessService
     IdentitySessionIssueResponse CompleteEmailEntry(EmailAuthCompleteRequest request);
     IdentitySessionRevokeResponse RevokeSession(IdentitySessionRevokeRequest request);
     IdentitySubjectErasureResponse EraseSubject(string subjectId);
+    // Older implementations must explicitly opt in; never fall back to v1 erase.
+    IdentitySubjectIncarnationResponse GetSubjectIncarnation(string subjectId)
+        => throw new NotSupportedException();
+    IdentitySubjectErasureReceipt EraseSubject(string subjectId, IdentitySubjectErasureRequest request)
+        => throw new NotSupportedException();
+    IdentitySubjectErasureReceipt GetSubjectErasureReceipt(string subjectId, Guid operationId, Guid incarnationId)
+        => throw new NotSupportedException();
     IdentitySubjectResponse SetRoles(string subjectId, IdentityRoleSetRequest request);
     IdentitySubjectResponse? GetSubject(string subjectId);
     IdentityIntrospectionResponse Introspect(IdentityIntrospectionRequest request);
+}
+
+public sealed class IdentityErasureConflictException : InvalidOperationException
+{
+    public IdentityErasureConflictException() : base("The erasure binding does not match current evidence.") { }
 }
 
 public sealed class IdentityAccessService : IIdentityAccessService
@@ -27,6 +39,7 @@ public sealed class IdentityAccessService : IIdentityAccessService
     private sealed class SubjectState
     {
         public required string SubjectId { get; init; }
+        public Guid IncarnationId { get; set; } = Guid.NewGuid();
         public required string DisplayName { get; set; }
         public string? Email { get; set; }
         public HashSet<string> Roles { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -62,14 +75,18 @@ public sealed class IdentityAccessService : IIdentityAccessService
         IReadOnlyList<IdentitySubjectSnapshot> Subjects,
         IReadOnlyList<IdentitySessionSnapshot> Sessions,
         IReadOnlyList<IdentityEmailTicketSnapshot> EmailTickets,
-        IReadOnlyList<EmailStartAttemptState>? RecentEmailStartAttempts = null);
+        IReadOnlyList<EmailStartAttemptState>? RecentEmailStartAttempts = null,
+        int? ErasureContractVersion = null,
+        Guid? StoreOwnerId = null,
+        IReadOnlyList<IdentitySubjectErasureReceipt>? ErasureReceipts = null);
 
     private sealed record IdentitySubjectSnapshot(
         string SubjectId,
         string DisplayName,
         string? Email,
         IReadOnlyList<string> Roles,
-        DateTimeOffset UpdatedAtUtc);
+        DateTimeOffset UpdatedAtUtc,
+        Guid? IncarnationId = null);
 
     private sealed record IdentitySessionSnapshot(
         string SessionId = "",
@@ -95,6 +112,7 @@ public sealed class IdentityAccessService : IIdentityAccessService
     private readonly Dictionary<string, SessionState> _sessionsByAccessTokenHash = new(StringComparer.Ordinal);
     private readonly Dictionary<string, EmailTicketState> _emailTicketsByHash = new(StringComparer.Ordinal);
     private readonly List<EmailStartAttemptState> _recentEmailStartAttempts = new();
+    private readonly Dictionary<Guid, IdentitySubjectErasureReceipt> _erasureReceipts = new();
     private readonly object _mutate = new();
     private readonly IConfiguration _configuration;
     private readonly string _storagePath;
@@ -104,6 +122,9 @@ public sealed class IdentityAccessService : IIdentityAccessService
     private readonly TeableRevisionStore? _primaryStore;
     private TeableRevisionStore.Head? _primaryHead;
     private bool _primaryWriteUncertain;
+    private bool _localWriteUncertain;
+    private Guid _localStoreOwnerId;
+    private string? _localSnapshotHash;
     private const string PrimaryStream = "identity";
     private const int MaximumPrimarySnapshotBytes = 16 * 1024 * 1024;
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web)
@@ -372,6 +393,88 @@ public sealed class IdentityAccessService : IIdentityAccessService
         }
     }
 
+    public IdentitySubjectIncarnationResponse GetSubjectIncarnation(string subjectId)
+    {
+        string normalized = NormalizeRequired(subjectId);
+        lock (_mutate)
+        {
+            RequireErasureEvidenceLocked();
+            if (!_subjects.TryGetValue(normalized, out var subject)) throw new KeyNotFoundException();
+            return new(IdentitySubjectIncarnationResponse.CurrentVersion, BuildSubjectErasureKey(normalized), subject.IncarnationId);
+        }
+    }
+
+    public IdentitySubjectErasureReceipt GetSubjectErasureReceipt(string subjectId, Guid operationId, Guid incarnationId)
+    {
+        string normalized = NormalizeRequired(subjectId);
+        ValidateErasureIds(operationId, incarnationId);
+        lock (_mutate)
+        {
+            RequireErasureEvidenceLocked();
+            return FindReceiptLocked(BuildSubjectErasureKey(normalized), operationId, incarnationId)
+                ?? throw new KeyNotFoundException();
+        }
+    }
+
+    public IdentitySubjectErasureReceipt EraseSubject(string subjectId, IdentitySubjectErasureRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        string normalized = NormalizeRequired(subjectId);
+        ValidateErasureIds(request.OperationId, request.IncarnationId);
+        lock (_mutate)
+        {
+            RequireErasureEvidenceLocked();
+            string subjectKey = BuildSubjectErasureKey(normalized);
+            var retained = FindReceiptLocked(subjectKey, request.OperationId, request.IncarnationId);
+            // A retry can prove a previous deletion even if a new owner now exists.
+            if (retained is not null) return retained;
+            if (!_subjects.TryGetValue(normalized, out var subject) || subject.IncarnationId != request.IncarnationId)
+                throw new IdentityErasureConflictException();
+
+            var emails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (subject.Email is not null) emails.Add(subject.Email);
+            foreach (var key in _sessionsByAccessTokenHash.Where(pair =>
+                string.Equals(pair.Value.SubjectId, normalized, StringComparison.OrdinalIgnoreCase)).Select(pair => pair.Key).ToArray())
+                _sessionsByAccessTokenHash.Remove(key);
+            foreach (var key in _emailTicketsByHash.Where(pair =>
+                string.Equals(pair.Value.SubjectId, normalized, StringComparison.OrdinalIgnoreCase)).Select(pair => pair.Key).ToArray())
+            {
+                emails.Add(_emailTicketsByHash[key].Email);
+                _emailTicketsByHash.Remove(key);
+            }
+            _recentEmailStartAttempts.RemoveAll(attempt => emails.Contains(attempt.Email));
+            _subjects.Remove(normalized);
+            var receipt = new IdentitySubjectErasureReceipt(IdentitySubjectIncarnationResponse.CurrentVersion,
+                request.OperationId, subjectKey, request.IncarnationId, DateTimeOffset.UtcNow);
+            _erasureReceipts.Add(request.OperationId, receipt);
+            // Receipt and removal are one snapshot commit. A failed/ambiguous
+            // write poisons this instance; no in-memory receipt may be served.
+            PersistLocked();
+            return receipt;
+        }
+    }
+
+    private void RequireErasureEvidenceLocked()
+    {
+        // Teable CAS alone is insufficient: historical private chunks remain.
+        // No remote calls or legacy-delete fallback for the v2 protocol.
+        if (_primaryStore is not null) throw new NotSupportedException();
+        RefreshPrimaryLocked();
+    }
+
+    private static void ValidateErasureIds(Guid operationId, Guid incarnationId)
+    {
+        if (operationId == Guid.Empty || incarnationId == Guid.Empty) throw new ArgumentException("Missing erasure binding.");
+    }
+
+    private IdentitySubjectErasureReceipt? FindReceiptLocked(string subjectKey, Guid operationId, Guid incarnationId)
+    {
+        if (!_erasureReceipts.TryGetValue(operationId, out var receipt)) return null;
+        if (receipt.SubjectKeySha256 != subjectKey || receipt.IncarnationId != incarnationId)
+            throw new IdentityErasureConflictException();
+        return receipt;
+    }
+
     public IdentitySubjectResponse SetRoles(string subjectId, IdentityRoleSetRequest request)
     {
         var now = DateTimeOffset.UtcNow;
@@ -519,6 +622,8 @@ public sealed class IdentityAccessService : IIdentityAccessService
         subject.DisplayName = string.IsNullOrWhiteSpace(displayName) ? subject.DisplayName : displayName;
         if (!string.IsNullOrWhiteSpace(email))
         {
+            if (!string.Equals(subject.Email, email, StringComparison.OrdinalIgnoreCase))
+                subject.IncarnationId = Guid.NewGuid();
             subject.Email = email;
         }
 
@@ -549,25 +654,35 @@ public sealed class IdentityAccessService : IIdentityAccessService
                 return;
             }
             Directory.CreateDirectory(Path.GetDirectoryName(_storagePath)!);
-            if (!File.Exists(_storagePath))
+            using (AcquireLocalCommitLock())
             {
-                _logger.LogInformation("IdentityAccessService starting with an empty durable state at {StoragePath}.", _storagePath);
-                return;
+                RejectInterruptedLocalWrite();
+                byte[]? bytes = File.Exists(_storagePath) ? File.ReadAllBytes(_storagePath) : null;
+                try
+                {
+                    var snapshot = bytes is null ? new IdentitySnapshot([], [], [])
+                        : JsonSerializer.Deserialize<IdentitySnapshot>(bytes, _jsonOptions)
+                            ?? throw new InvalidDataException("Missing identity snapshot.");
+                    bool hasFence = File.Exists(LocalProtocolFencePath);
+                    bool legacy = snapshot.ErasureContractVersion is null;
+                    if (legacy && hasFence || !legacy && !hasFence)
+                        throw new InvalidDataException("Identity erasure protocol evidence is missing or downgraded.");
+                    ValidateErasureSnapshot(snapshot, legacy);
+                    _localStoreOwnerId = legacy ? Guid.NewGuid() : snapshot.StoreOwnerId!.Value;
+                    if (hasFence) ValidateLocalProtocolFence();
+                    ApplySnapshotLocked(snapshot);
+                    _localSnapshotHash = bytes is null ? null : Convert.ToHexString(SHA256.HashData(bytes));
+                    if (legacy)
+                    {
+                        // The immutable fence is not completion evidence. Persist it
+                        // first so an interrupted migration or a downlevel writer
+                        // cannot silently mint new incarnations on restart.
+                        WriteDurableFile(LocalProtocolFencePath, Encoding.UTF8.GetBytes(LocalProtocolFence));
+                        CommitLocalSnapshotLocked(CaptureSnapshotLocked());
+                    }
+                }
+                finally { if (bytes is not null) CryptographicOperations.ZeroMemory(bytes); }
             }
-
-            var json = File.ReadAllText(_storagePath);
-            if (string.IsNullOrWhiteSpace(json))
-            {
-                return;
-            }
-
-            var snapshot = JsonSerializer.Deserialize<IdentitySnapshot>(json, _jsonOptions);
-            if (snapshot is null)
-            {
-                return;
-            }
-
-            ApplySnapshotLocked(snapshot);
             PurgeExpiredTicketsLocked();
             _logger.LogInformation(
                 "IdentityAccessService loaded {SubjectCount} subjects, {SessionCount} sessions, and {EmailTicketCount} email tickets from {StoragePath}.",
@@ -580,12 +695,16 @@ public sealed class IdentityAccessService : IIdentityAccessService
         _subjects.Clear();
         _sessionsByAccessTokenHash.Clear();
         _emailTicketsByHash.Clear();
+        _erasureReceipts.Clear();
+        foreach (var receipt in snapshot.ErasureReceipts ?? [])
+            _erasureReceipts.Add(receipt.OperationId, receipt);
 
         foreach (var subject in snapshot.Subjects)
         {
             var state = new SubjectState
             {
                 SubjectId = subject.SubjectId,
+                IncarnationId = subject.IncarnationId ?? Guid.NewGuid(),
                 DisplayName = subject.DisplayName,
                 Email = subject.Email,
                 UpdatedAtUtc = subject.UpdatedAtUtc
@@ -648,17 +767,17 @@ public sealed class IdentityAccessService : IIdentityAccessService
         _recentEmailStartAttempts.AddRange(snapshot.RecentEmailStartAttempts ?? []);
     }
 
-    private void PersistLocked()
-    {
-        var snapshot = new IdentitySnapshot(
+    private IdentitySnapshot CaptureSnapshotLocked()
+        => new IdentitySnapshot(
             Subjects: _subjects.Values
                 .OrderBy(static item => item.SubjectId, StringComparer.OrdinalIgnoreCase)
-                .Select(static item => new IdentitySubjectSnapshot(
+                .Select(item => new IdentitySubjectSnapshot(
                     item.SubjectId,
                     item.DisplayName,
                     item.Email,
                     item.Roles.OrderBy(static role => role, StringComparer.OrdinalIgnoreCase).ToArray(),
-                    item.UpdatedAtUtc))
+                    item.UpdatedAtUtc,
+                    _primaryStore is null ? item.IncarnationId : null))
                 .ToArray(),
             Sessions: _sessionsByAccessTokenHash.Values
                 .OrderBy(static item => item.SubjectId, StringComparer.OrdinalIgnoreCase)
@@ -682,7 +801,14 @@ public sealed class IdentityAccessService : IIdentityAccessService
                     CreatedAtUtc: item.CreatedAtUtc,
                     ExpiresAtUtc: item.ExpiresAtUtc))
                 .ToArray(),
-            RecentEmailStartAttempts: _recentEmailStartAttempts.ToArray());
+            RecentEmailStartAttempts: _recentEmailStartAttempts.ToArray(),
+            ErasureContractVersion: _primaryStore is null ? IdentitySubjectIncarnationResponse.CurrentVersion : null,
+            StoreOwnerId: _primaryStore is null ? _localStoreOwnerId : null,
+            ErasureReceipts: _primaryStore is null ? _erasureReceipts.Values.OrderBy(item => item.OperationId).ToArray() : null);
+
+    private void PersistLocked()
+    {
+        var snapshot = CaptureSnapshotLocked();
 
         if (_primaryStore is not null)
         {
@@ -713,15 +839,136 @@ public sealed class IdentityAccessService : IIdentityAccessService
             }
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(_storagePath)!);
-        var tempPath = $"{_storagePath}.tmp";
-        File.WriteAllText(tempPath, JsonSerializer.Serialize(snapshot, _jsonOptions));
-        File.Move(tempPath, _storagePath, true);
+        try
+        {
+            using var commitLock = AcquireLocalCommitLock();
+            ValidateLocalHeadLocked();
+            CommitLocalSnapshotLocked(snapshot);
+        }
+        catch
+        {
+            _localWriteUncertain = true;
+            throw;
+        }
+    }
+
+    // Local commits require cooperating upgraded writers on one local filesystem
+    // with exclusive file locks and atomic same-directory rename. This is not a
+    // distributed CAS, a mixed-binary deployment guarantee or a remote-store API.
+    private string LocalProtocolFencePath => _storagePath + ".erasure-v2";
+    private string LocalProtocolFence => $"identity-erasure-v2:{_localStoreOwnerId:D}";
+
+    private FileStream AcquireLocalCommitLock()
+        => new(_storagePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+    private void RejectInterruptedLocalWrite()
+    {
+        if (File.Exists(_storagePath + ".tmp") || Directory.Exists(_storagePath + ".tmp"))
+            throw new InvalidDataException("Identity has an interrupted snapshot write; reconciliation is required.");
+    }
+
+    private void ValidateLocalProtocolFence()
+    {
+        if (!File.Exists(LocalProtocolFencePath) || File.ReadAllText(LocalProtocolFencePath) != LocalProtocolFence)
+            throw new InvalidDataException("Identity storage ownership or protocol changed.");
+    }
+
+    private void ValidateLocalHeadLocked()
+    {
+        if (_localWriteUncertain) throw new InvalidOperationException("Identity storage requires reconciliation before continuing.");
+        try
+        {
+            RejectInterruptedLocalWrite();
+            ValidateLocalProtocolFence();
+            byte[] bytes = File.ReadAllBytes(_storagePath);
+            try
+            {
+                if (Convert.ToHexString(SHA256.HashData(bytes)) != _localSnapshotHash)
+                    throw new InvalidDataException("Identity snapshot changed; reopen the provider before continuing.");
+            }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+        catch
+        {
+            _localWriteUncertain = true;
+            throw;
+        }
+    }
+
+    private static void WriteDurableFile(string path, byte[] bytes)
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+            Options = FileOptions.WriteThrough
+        };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        using var stream = new FileStream(path, options);
+        stream.Write(bytes);
+        stream.Flush(flushToDisk: true);
+    }
+
+    private void CommitLocalSnapshotLocked(IdentitySnapshot snapshot)
+    {
+        ValidateErasureSnapshot(snapshot, legacy: false);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, _jsonOptions);
+        try
+        {
+            if (bytes.Length > MaximumPrimarySnapshotBytes) throw new InvalidDataException("Identity snapshot is oversized.");
+            // Never remove a failed staging file: its presence fences both this
+            // process and restart from reporting an uncommitted receipt.
+            WriteDurableFile(_storagePath + ".tmp", bytes);
+            File.Move(_storagePath + ".tmp", _storagePath, overwrite: true);
+            _localSnapshotHash = Convert.ToHexString(SHA256.HashData(bytes));
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    private static void ValidateErasureSnapshot(IdentitySnapshot snapshot, bool legacy)
+    {
+        if (snapshot.Subjects is null || snapshot.Sessions is null || snapshot.EmailTickets is null)
+            throw new InvalidDataException("Incomplete identity snapshot.");
+        if (legacy)
+        {
+            if (snapshot.StoreOwnerId is not null || snapshot.ErasureReceipts is not null
+                || snapshot.Subjects.Any(subject => subject is null || subject.IncarnationId is not null))
+                throw new InvalidDataException("Mixed identity erasure protocol versions.");
+        }
+        else if (snapshot.ErasureContractVersion != IdentitySubjectIncarnationResponse.CurrentVersion
+            || snapshot.StoreOwnerId is null || snapshot.StoreOwnerId == Guid.Empty || snapshot.ErasureReceipts is null)
+            throw new InvalidDataException("Unsupported or incomplete identity erasure protocol.");
+
+        var subjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var incarnations = new HashSet<Guid>();
+        foreach (var subject in snapshot.Subjects)
+        {
+            if (subject is null || string.IsNullOrWhiteSpace(subject.SubjectId) || subject.Roles is null
+                || !subjects.Add(subject.SubjectId)
+                || (!legacy && (subject.IncarnationId is null || subject.IncarnationId == Guid.Empty
+                    || !incarnations.Add(subject.IncarnationId.Value))))
+                throw new InvalidDataException("Invalid identity subject incarnation.");
+        }
+        var operations = new HashSet<Guid>();
+        foreach (var receipt in snapshot.ErasureReceipts ?? [])
+        {
+            if (receipt is null || receipt.ContractVersion != IdentitySubjectIncarnationResponse.CurrentVersion
+                || receipt.OperationId == Guid.Empty || !operations.Add(receipt.OperationId)
+                || receipt.IncarnationId == Guid.Empty || !incarnations.Add(receipt.IncarnationId)
+                || receipt.SubjectKeySha256 is null || receipt.SubjectKeySha256.Length != 64
+                || receipt.SubjectKeySha256.Any(static ch => ch is not (>= '0' and <= '9') and not (>= 'a' and <= 'f'))
+                || receipt.ErasedAtUtc == default)
+                throw new InvalidDataException("Invalid identity erasure receipt.");
+        }
     }
 
     private void RefreshPrimaryLocked()
     {
-        if (_primaryStore is null) return;
+        if (_primaryStore is null)
+        {
+            using var commitLock = AcquireLocalCommitLock();
+            ValidateLocalHeadLocked();
+            return;
+        }
         if (_primaryWriteUncertain) throw new InvalidOperationException("Identity storage requires reconciliation before continuing.");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var head = _primaryStore.ReadAsync(PrimaryStream, deadline.Token).GetAwaiter().GetResult();

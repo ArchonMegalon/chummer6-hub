@@ -12,6 +12,84 @@ public sealed class IdentityAdminRouteAuthorizationTests
 {
     private const string ConfiguredKey = "test-admin-key-a";
 
+    [Theory]
+    [InlineData(ConfiguredKey, null)]
+    [InlineData(ConfiguredKey, "short-key")]
+    [InlineData(ConfiguredKey, "test-admin-key-b")]
+    [InlineData(null, ConfiguredKey)]
+    public void All_erasure_v2_routes_reject_unauthorized_callers_before_service_access(string? configured, string? supplied)
+    {
+        var identity = new FakeIdentityAccessService();
+        var controller = BuildController(identity, configured, supplied);
+        var request = new IdentitySubjectErasureRequest(Guid.NewGuid(), Guid.NewGuid());
+
+        Assert.Equal(403, Assert.IsType<ObjectResult>(controller.GetSubjectIncarnation("subject.test").Result).StatusCode);
+        Assert.Equal(403, Assert.IsType<ObjectResult>(controller.EraseSubjectExact("subject.test", request).Result).StatusCode);
+        Assert.Equal(403, Assert.IsType<ObjectResult>(controller.GetSubjectErasureReceipt("subject.test", request.OperationId, request.IncarnationId).Result).StatusCode);
+        Assert.Equal(0, identity.ErasureV2CallCount);
+    }
+
+    [Fact]
+    public void All_erasure_v2_routes_accept_the_exact_admin_key()
+    {
+        var identity = new FakeIdentityAccessService();
+        var controller = BuildController(identity, ConfiguredKey, ConfiguredKey);
+        var request = new IdentitySubjectErasureRequest(Guid.NewGuid(), Guid.NewGuid());
+        Assert.IsType<OkObjectResult>(controller.GetSubjectIncarnation("subject.test").Result);
+        Assert.IsType<OkObjectResult>(controller.EraseSubjectExact("subject.test", request).Result);
+        Assert.IsType<OkObjectResult>(controller.GetSubjectErasureReceipt("subject.test", request.OperationId, request.IncarnationId).Result);
+        Assert.Equal(3, identity.ErasureV2CallCount);
+    }
+
+    [Theory]
+    [InlineData("unsupported", 501)]
+    [InlineData("conflict", 409)]
+    [InlineData("missing", 404)]
+    [InlineData("interrupted", 503)]
+    [InlineData("invalidEvidence", 503)]
+    [InlineData("uncertain", 503)]
+    public void Erasure_v2_errors_never_return_success_or_expose_storage_details(string failure, int expectedStatus)
+    {
+        const string privateDetail = "private-storage-path-and-subject";
+        var identity = new FakeIdentityAccessService
+        {
+            ErasureFailure = failure switch
+            {
+                "unsupported" => new NotSupportedException(privateDetail),
+                "conflict" => new IdentityErasureConflictException(),
+                "missing" => new KeyNotFoundException(privateDetail),
+                "interrupted" => new IOException(privateDetail),
+                "invalidEvidence" => new InvalidDataException(privateDetail),
+                _ => new InvalidOperationException(privateDetail)
+            }
+        };
+        var controller = BuildController(identity, ConfiguredKey, ConfiguredKey);
+        var request = new IdentitySubjectErasureRequest(Guid.NewGuid(), Guid.NewGuid());
+        IActionResult[] results = [
+            controller.GetSubjectIncarnation("subject.test").Result!,
+            controller.EraseSubjectExact("subject.test", request).Result!,
+            controller.GetSubjectErasureReceipt("subject.test", request.OperationId, request.IncarnationId).Result!
+        ];
+        foreach (var result in results)
+        {
+            if (result is ObjectResult body)
+            {
+                Assert.Equal(expectedStatus, body.StatusCode);
+                Assert.DoesNotContain(privateDetail, System.Text.Json.JsonSerializer.Serialize(body.Value));
+            }
+            else Assert.Equal(expectedStatus, Assert.IsType<StatusCodeResult>(result).StatusCode);
+        }
+    }
+
+    [Fact]
+    public void Null_erasure_request_is_rejected_after_authorization()
+    {
+        var identity = new FakeIdentityAccessService();
+        var controller = BuildController(identity, ConfiguredKey, ConfiguredKey);
+        Assert.IsType<BadRequestObjectResult>(controller.EraseSubjectExact("subject.test", null).Result);
+        Assert.Equal(0, identity.ErasureV2CallCount);
+    }
+
     [Fact]
     public void IssueSessionAcceptsEqualAdminKey()
     {
@@ -127,6 +205,32 @@ public sealed class IdentityAdminRouteAuthorizationTests
     private sealed class FakeIdentityAccessService : IIdentityAccessService
     {
         public int IssueSessionCallCount { get; private set; }
+        public int ErasureV2CallCount { get; private set; }
+        public Exception? ErasureFailure { get; init; }
+
+        private void RecordErasureCall()
+        {
+            ErasureV2CallCount++;
+            if (ErasureFailure is not null) throw ErasureFailure;
+        }
+
+        public IdentitySubjectIncarnationResponse GetSubjectIncarnation(string subjectId)
+        {
+            RecordErasureCall();
+            return new(2, new string('a', 64), Guid.NewGuid());
+        }
+
+        public IdentitySubjectErasureReceipt EraseSubject(string subjectId, IdentitySubjectErasureRequest request)
+        {
+            RecordErasureCall();
+            return new(2, request.OperationId, new string('a', 64), request.IncarnationId, DateTimeOffset.UtcNow);
+        }
+
+        public IdentitySubjectErasureReceipt GetSubjectErasureReceipt(string subjectId, Guid operationId, Guid incarnationId)
+        {
+            RecordErasureCall();
+            return new(2, operationId, new string('a', 64), incarnationId, DateTimeOffset.UtcNow);
+        }
 
         public IdentitySessionIssueResponse IssueSession(IdentitySessionIssueRequest request)
         {
