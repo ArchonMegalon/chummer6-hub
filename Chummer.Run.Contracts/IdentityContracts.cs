@@ -145,6 +145,28 @@ public sealed record IdentitySubjectErasureResponse(
     int DeletedEmailTicketCount,
     DateTimeOffset ErasedAtUtc);
 
+// V2 evidence is scoped to this Identity provider, not to erasure in other stores.
+// Incarnations change on subject recreation or email ownership rebinding, never
+// on ordinary profile/role updates. Callers must retain the exact opaque binding.
+public sealed record IdentitySubjectIncarnationResponse(
+    int ContractVersion,
+    string SubjectKeySha256,
+    Guid IncarnationId)
+{
+    public const int CurrentVersion = 2;
+}
+
+public sealed record IdentitySubjectErasureRequest(Guid OperationId, Guid IncarnationId);
+
+// Only a committed receipt proves completion. Absence, errors and unsupported
+// providers are unknown outcomes, never evidence that erasure succeeded.
+public sealed record IdentitySubjectErasureReceipt(
+    int ContractVersion,
+    Guid OperationId,
+    string SubjectKeySha256,
+    Guid IncarnationId,
+    DateTimeOffset ErasedAtUtc);
+
 public static class IdentitySubjectDerivation
 {
     public static string FromEmail(string email)

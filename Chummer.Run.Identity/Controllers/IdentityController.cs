@@ -147,6 +147,39 @@ public sealed class IdentityController : ControllerBase
         return Ok(_identity.EraseSubject(subjectId));
     }
 
+    [HttpGet("/api/v2/identity/subjects/{subjectId}/incarnation")]
+    public ActionResult<IdentitySubjectIncarnationResponse> GetSubjectIncarnation([FromRoute] string subjectId)
+        => AdminErasure(() => _identity.GetSubjectIncarnation(subjectId));
+
+    [HttpPost("/api/v2/identity/subjects/{subjectId}/erasure")]
+    [RequestSizeLimit(MaxRequestBodyBytes)]
+    public ActionResult<IdentitySubjectErasureReceipt> EraseSubjectExact(
+        [FromRoute] string subjectId, [FromBody] IdentitySubjectErasureRequest? request)
+        => AdminErasure(() => request is null
+            ? throw new ArgumentException("An erasure binding is required.")
+            : _identity.EraseSubject(subjectId, request));
+
+    [HttpGet("/api/v2/identity/subjects/{subjectId}/erasures/{operationId:guid}/receipt")]
+    public ActionResult<IdentitySubjectErasureReceipt> GetSubjectErasureReceipt(
+        [FromRoute] string subjectId, [FromRoute] Guid operationId, [FromQuery] Guid incarnationId)
+        => AdminErasure(() => _identity.GetSubjectErasureReceipt(subjectId, operationId, incarnationId));
+
+    private ActionResult<T> AdminErasure<T>(Func<T> action)
+    {
+        if (!IsAdminRouteAuthorized())
+            return Problem(statusCode: StatusCodes.Status403Forbidden, detail: "Identity erasure evidence requires an admin caller.");
+        try { return Ok(action()); }
+        catch (ArgumentException) { return BadRequest("A subject and nonempty operation/incarnation IDs are required."); }
+        catch (IdentityErasureConflictException) { return Conflict("The erasure binding does not match current evidence."); }
+        catch (KeyNotFoundException) { return NotFound("No matching evidence. This does not prove erasure."); }
+        catch (NotSupportedException) { return StatusCode(StatusCodes.Status501NotImplemented); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+        {
+            // Never disclose snapshot paths, subject details or storage exceptions.
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: "Identity erasure evidence is unavailable; outcome is unknown.");
+        }
+    }
+
     [HttpPut("subjects/{subjectId}/roles")]
     [ProducesResponseType<IdentitySubjectResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
