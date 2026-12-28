@@ -4,6 +4,7 @@ import base64
 import io
 import importlib.util
 import json
+from copy import deepcopy
 from email.message import Message
 from pathlib import Path
 from urllib.error import HTTPError
@@ -13,6 +14,12 @@ import pytest
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "verify_live_release_convergence.py"
 AUTHORITY_SNAPSHOT_SHA256 = "d" * 64
+MANIFEST_ROUTES = [
+    ("/downloads/releases.json", "downloads"),
+    ("/downloads/RELEASE_CHANNEL.generated.json", "artifacts"),
+    ("/downloads/g/manifest-generation/releases.json", "downloads"),
+    ("/downloads/g/manifest-generation/RELEASE_CHANNEL.generated.json", "artifacts"),
+]
 
 
 def load_module():
@@ -52,12 +59,7 @@ def encode_header(payload) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-@pytest.fixture(params=[
-    ("/downloads/releases.json", "downloads"),
-    ("/downloads/RELEASE_CHANNEL.generated.json", "artifacts"),
-    ("/downloads/g/manifest-generation/releases.json", "downloads"),
-    ("/downloads/g/manifest-generation/RELEASE_CHANNEL.generated.json", "artifacts"),
-])
+@pytest.fixture(params=MANIFEST_ROUTES)
 def handoff_manifest(request):
     route, collection = request.param
     current = projection(
@@ -365,6 +367,242 @@ def test_native_manifest_allows_withheld_handoff(handoff_manifest, empty) -> Non
         )
         payload[collection] = []
     assert extract_handoff_manifest(module, handoff_manifest) == current
+
+
+@pytest.fixture(params=MANIFEST_ROUTES)
+def native_manifest(request):
+    route, collection = request.param
+    current = projection()
+    payload = {field: deepcopy(current[field]) for field in current if field != "contractName"}
+    payload[collection] = [
+        {
+            "platform": platform,
+            "head": "avalonia",
+            "installAccessClass": "open_public",
+            "releaseVersion": current["releaseVersion"],
+            "channel": current["channel"],
+            "releaseScopeDecisionSha256": current["releaseScopeDecisionSha256"],
+        }
+        for platform in current["availablePlatforms"]
+    ]
+    payload["releaseTruth"] = deepcopy(current)
+    return route, collection, current, payload
+
+
+def extract_native_manifest(
+    module, manifest, *, body=None, content_type="application/json", require_body_projection=True,
+):
+    route, _, current, payload = manifest
+    return module.extract_route_projection(
+        route=route,
+        headers={module.PROJECTION_HEADER: encode_header(current)},
+        body=json.dumps(payload).encode() if body is None else body,
+        content_type=content_type,
+        require_body_projection=require_body_projection,
+    )
+
+
+@pytest.mark.parametrize("content_type", [
+    "application/json", "Application/JSON; charset=utf-8",
+    "application/vnd.chummer.manifest+json", "application/json-patch+json; charset=UTF-8",
+])
+def test_native_manifest_json_body_converges_with_authority(native_manifest, content_type) -> None:
+    module = load_module()
+    route, _, current, _ = native_manifest
+    observed = extract_native_manifest(module, native_manifest, content_type=content_type)
+    receipt = module.verify_route_projections(
+        current,
+        {route: observed},
+        authority_snapshot_sha256=AUTHORITY_SNAPSHOT_SHA256,
+        route_authority_snapshot_sha256={route: AUTHORITY_SNAPSHOT_SHA256},
+    )
+    assert receipt["status"] == "pass"
+    assert receipt["releaseTruth"] == current
+
+
+# All 16 authority fields, three manifest aliases and nine native row controls.
+MANIFEST_CONTROLS = [
+    ("manifest", "releaseVersion", "6.1.0", "releaseVersion"),
+    ("manifest", "channel", "preview", "channel"),
+    ("manifest", "releaseStatus", "withheld", "releaseStatus"),
+    ("manifest", "rolloutState", "paused", "rolloutState"),
+    ("manifest", "supportabilityState", "preview_supported", "supportabilityState"),
+    ("manifest", "availablePlatforms", ["windows"], "availablePlatforms"),
+    ("manifest", "primaryHeadByPlatform", {"linux": "legacy", "windows": "avalonia"},
+     "primaryHeadByPlatform"),
+    ("manifest", "artifactCount", 1, "artifactCount"),
+    ("manifest", "downloadAccessPosture", "account_required", "downloadAccessPosture"),
+    ("manifest", "knownIssueSummary", "Stale native summary.", "knownIssueSummary"),
+    ("manifest", "manifestSha256", "f" * 64, "manifestSha256"),
+    ("manifest", "registryCommit", "f" * 40, "registryCommit"),
+    ("manifest", "releaseDecisionStatus", "preview_ready", "releaseDecisionStatus"),
+    ("manifest", "releaseDecisionSha256", "f" * 64, "releaseDecisionSha256"),
+    ("manifest", "releaseScopeDecisionSha256", "f" * 64, "releaseScopeDecisionSha256"),
+    ("manifest", "artifactHandoff", {}, "artifactHandoff"),
+    ("manifest", "version", "6.1.0", "releaseVersion"),
+    ("manifest", "channelId", "preview", "channel"),
+    ("manifest", "status", "withheld", "releaseStatus"),
+    ("row", "platform", "windows", "availablePlatforms"),
+    ("row", "head", "legacy", "primaryHeadByPlatform"),
+    ("row", "installAccessClass", "account_required", "downloadAccessPosture"),
+    ("rows", "count", None, "artifactCount"),
+    ("row", "version", "6.1.0", "releaseVersion"),
+    ("row", "channel", "preview", "channel"),
+    ("row", "releaseScopeDecisionSha256", "f" * 64, "releaseScopeDecisionSha256"),
+    ("row", "headId", "legacy", "head"),
+    ("row", "artifactAccessClass", "account_required", "installAccessClass"),
+]
+
+
+@pytest.mark.parametrize(
+    ("scope", "field", "value", "expected_field"), MANIFEST_CONTROLS,
+    ids=[f"{scope}-{field}" for scope, field, _, _ in MANIFEST_CONTROLS],
+)
+def test_native_manifest_rejects_all_28_controls(
+    native_manifest, scope, field, value, expected_field,
+) -> None:
+    module = load_module()
+    _, collection, _, payload = native_manifest
+    if scope == "manifest":
+        payload[field] = value
+    elif scope == "row":
+        payload[collection][0][field] = value
+    else:
+        payload[collection].pop()
+    with pytest.raises(module.ConvergenceError, match=expected_field):
+        extract_native_manifest(module, native_manifest)
+
+
+@pytest.mark.parametrize("content_type", [
+    "", "text/plain", "text/html", "image/svg+xml", "application/octet-stream",
+    "text/json", "application/notjson", "application/jsonp", "application/json-seq",
+    "text/plain; application/json", "application/+json", "application/json/extra",
+])
+def test_native_manifest_rejects_unrecognized_content_type(native_manifest, content_type) -> None:
+    module = load_module()
+    with pytest.raises(module.ConvergenceError, match="JSON content type"):
+        extract_native_manifest(module, native_manifest, content_type=content_type)
+
+
+@pytest.mark.parametrize(("content_type", "body", "error"), [
+    ("text/plain", b"Current release is available.", "JSON content type"),
+    ("application/octet-stream", b"\xff", "JSON content type"),
+    ("application/json", b"", "JSON is malformed"),
+    ("application/json", b" \n", "JSON is malformed"),
+    ("application/json", b"not JSON", "JSON is malformed"),
+    ("application/json", b'{"releaseTruth":', "JSON is malformed"),
+    ("application/json", b"\xff", "not UTF-8"),
+    ("application/json", b"[]", "must be an object"),
+    ("application/json", b"null", "must be an object"),
+    ("application/json", b"true", "must be an object"),
+    ("application/json", b"1", "must be an object"),
+    ("application/json", b'"projection"', "must be an object"),
+    ("application/json", b"{}", "missing embedded releaseTruth"),
+])
+def test_native_manifest_never_falls_back_to_headers(
+    native_manifest, content_type, body, error,
+) -> None:
+    module = load_module()
+    with pytest.raises(module.ConvergenceError, match=error):
+        extract_native_manifest(module, native_manifest, content_type=content_type, body=body)
+
+
+@pytest.mark.parametrize("empty_authority", [False, True])
+@pytest.mark.parametrize("change", [
+    "absent", "wrong_collection", "null", "object", "string", "bool", "number",
+    "null_row", "array_row", "empty",
+])
+def test_native_manifest_requires_well_formed_native_collection(
+    native_manifest, empty_authority, change,
+) -> None:
+    module = load_module()
+    _, collection, current, payload = native_manifest
+    if empty_authority:
+        current.update(
+            artifactCount=0, availablePlatforms=[], primaryHeadByPlatform={},
+            downloadAccessPosture="unavailable", releaseDecisionStatus="review_required",
+        )
+        payload.update(deepcopy(current))
+        payload.pop("contractName")
+        payload["releaseTruth"] = deepcopy(current)
+        payload[collection] = []
+    replacements = {
+        "null": None, "object": {}, "string": "rows", "bool": False, "number": 0,
+        "null_row": [None], "array_row": [[]], "empty": [],
+    }
+    if change == "absent":
+        payload.pop(collection)
+    elif change == "wrong_collection":
+        other = "artifacts" if collection == "downloads" else "downloads"
+        payload[other] = payload.pop(collection)
+    else:
+        payload[collection] = replacements[change]
+    if empty_authority and change == "empty":
+        assert extract_native_manifest(module, native_manifest) == current
+    else:
+        with pytest.raises(module.ConvergenceError):
+            extract_native_manifest(module, native_manifest)
+
+
+@pytest.mark.parametrize("change", ["missing_projection", "projection_only", "header_only"])
+def test_native_manifest_requires_body_projection_and_native_rows(native_manifest, change) -> None:
+    module = load_module()
+    _, _, current, payload = native_manifest
+    body = None
+    if change == "missing_projection":
+        payload.pop("releaseTruth")
+    elif change == "projection_only":
+        body = json.dumps(current).encode()
+    else:
+        body = b""
+    with pytest.raises(module.ConvergenceError):
+        extract_native_manifest(
+            module, native_manifest, body=body, require_body_projection=False,
+        )
+
+
+@pytest.mark.parametrize("suffix", ["/", "?fixture=1", "/?fixture=1"])
+def test_native_manifest_path_variants_still_require_valid_body(native_manifest, suffix) -> None:
+    module = load_module()
+    route, collection, current, payload = native_manifest
+    variant = route + suffix, collection, current, payload
+    assert extract_native_manifest(module, variant) == current
+    with pytest.raises(module.ConvergenceError, match="JSON is malformed"):
+        extract_native_manifest(module, variant, body=b"", require_body_projection=False)
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_native_manifest_preserves_duplicate_json_property_guard(native_manifest, conflicting) -> None:
+    module = load_module()
+    _, _, current, payload = native_manifest
+    key = json.dumps("releaseScopeDecisionSha256") + ": "
+    value = current["releaseScopeDecisionSha256"]
+    member = key + json.dumps(value)
+    duplicate = key + json.dumps("f" * 64 if conflicting else value)
+    body = json.dumps(payload).replace(member, member + ", " + duplicate, 1).encode()
+    with pytest.raises(module.ConvergenceError, match="duplicate JSON property"):
+        extract_native_manifest(module, native_manifest, body=body)
+
+
+@pytest.mark.parametrize("prefix", [
+    "/downloads/install/", "/downloads/g/manifest-generation/install/",
+])
+@pytest.mark.parametrize("artifact_id", [
+    "fixture-installer", "releases.json", "RELEASE_CHANNEL.generated.json",
+])
+def test_installer_head_retains_deliberate_header_only_projection(prefix, artifact_id) -> None:
+    module = load_module()
+    route = prefix + artifact_id
+    current = projection()
+    assert module._requires_header_only_head(route)
+    assert not module._is_release_manifest_route(route)
+    assert module.extract_route_projection(
+        route=route,
+        headers={module.PROJECTION_HEADER: encode_header(current)},
+        body=b"",
+        content_type="text/plain",
+        require_body_projection=False,
+    ) == current
 
 
 def test_required_fields_and_matching_routes_pass() -> None:
@@ -729,7 +967,7 @@ def test_textual_body_without_embedded_release_truth_is_rejected(
 
     with pytest.raises(module.ConvergenceError, match="missing embedded releaseTruth"):
         module.extract_route_projection(
-            route="/downloads/releases.json",
+            route="/downloads",
             headers={module.PROJECTION_HEADER: encode_header(projection())},
             body=body,
             content_type=content_type,
