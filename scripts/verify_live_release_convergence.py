@@ -442,6 +442,13 @@ def _body_projection(
     source: str,
     require_textual_projection: bool = True,
 ) -> dict[str, Any] | None:
+    is_manifest = _is_release_manifest_route(source)
+    media_type = content_type.split(";", 1)[0].strip()
+    if is_manifest and not re.fullmatch(
+        r"application/(?:json|[a-z0-9!#$%&'*+.^_`|~-]+\+json)", media_type
+    ):
+        raise ConvergenceError(f"{source}: manifest requires a JSON content type")
+
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -456,6 +463,8 @@ def _body_projection(
             payload = _strict_json_loads(text, source=source)
         except json.JSONDecodeError as error:
             raise ConvergenceError(f"{source}: response JSON is malformed") from error
+        if is_manifest and not isinstance(payload, dict):
+            raise ConvergenceError(f"{source}: manifest JSON must be an object")
         if isinstance(payload, dict):
             native_payload = payload
             candidate = payload.get("releaseTruth")
@@ -489,10 +498,7 @@ def _body_projection(
     projection = canonicalize_projection(candidate, source=f"{source} body")
     if "html" in content_type:
         _validate_rendered_release_fields(text, projection, source=source)
-    if (
-        native_payload is not None
-        and _is_release_manifest_route(source)
-    ):
+    if native_payload is not None and is_manifest:
         _validate_native_manifest_claims(native_payload, projection, source=source)
     return projection
 
@@ -645,10 +651,11 @@ def _validate_rendered_release_fields(
 
 
 def _is_release_manifest_route(route: str) -> bool:
-    normalized = route.rstrip("/").lower()
-    return normalized.endswith("/releases.json") or normalized.endswith(
-        "/release_channel.generated.json"
-    )
+    normalized = urlparse(route).path.rstrip("/").lower()
+    return re.fullmatch(
+        r"/downloads/(?:g/[^/]+/)?(?:releases\.json|release_channel\.generated\.json)",
+        normalized,
+    ) is not None
 
 
 def _validate_native_manifest_claims(
@@ -669,6 +676,7 @@ def _validate_native_manifest_claims(
         "registryCommit": ("registryCommit",),
         "releaseDecisionStatus": ("releaseDecisionStatus",),
         "releaseDecisionSha256": ("releaseDecisionSha256",),
+        "releaseScopeDecisionSha256": ("releaseScopeDecisionSha256",),
     }
     drift: list[str] = []
     for projection_field, aliases in claim_aliases.items():
@@ -685,15 +693,12 @@ def _validate_native_manifest_claims(
 
     artifact_fields = [field for field in ("downloads", "artifacts") if field in payload]
     handoff = projection["artifactHandoff"]
-    if handoff is not None:
-        native_field = (
-            "downloads" if source.rstrip("/").lower().endswith("/releases.json")
-            else "artifacts"
-        )
-        if native_field not in payload:
-            raise ConvergenceError(
-                f"{source}: artifactHandoff requires native {native_field} rows"
-            )
+    native_field = (
+        "downloads" if urlparse(source).path.rstrip("/").lower().endswith("/releases.json")
+        else "artifacts"
+    )
+    if native_field not in payload:
+        raise ConvergenceError(f"{source}: manifest requires native {native_field} rows")
     for field in artifact_fields:
         artifacts = payload[field]
         if not isinstance(artifacts, list):
@@ -718,6 +723,15 @@ def _validate_native_manifest_claims(
             access_classes: list[str] = []
             platform_heads: set[tuple[str, str]] = set()
             for index, artifact in enumerate(rows):
+                row_source = f"{source}: native {field}[{index}]"
+                for projection_field in (
+                    "releaseVersion", "channel", "releaseScopeDecisionSha256",
+                ):
+                    aliases = claim_aliases[projection_field]
+                    if any(alias in artifact for alias in aliases):
+                        value = _native_artifact_string(artifact, aliases, source=row_source)
+                        if value != projection[projection_field]:
+                            drift.append(projection_field)
                 raw_platform = _native_artifact_string(
                     artifact,
                     ("platformId",) if "platformId" in artifact else ("platform",),
@@ -731,7 +745,7 @@ def _validate_native_manifest_claims(
                 )
                 access_class = _native_artifact_string(
                     artifact,
-                    ("installAccessClass",),
+                    ("installAccessClass", "artifactAccessClass"),
                     source=f"{source}: native {field}[{index}]",
                 )
                 if access_class not in {
@@ -790,6 +804,14 @@ def _validate_native_manifest_claims(
             raise ConvergenceError(f"{source}: native primaryHeadByPlatform must be a string map")
         if heads != projection["primaryHeadByPlatform"]:
             drift.append("primaryHeadByPlatform")
+
+    if "artifactHandoff" in payload:
+        native_projection = canonicalize_projection(
+            {**projection, "artifactHandoff": payload["artifactHandoff"]},
+            source=f"{source}: native",
+        )
+        if native_projection["artifactHandoff"] != handoff:
+            drift.append("artifactHandoff")
 
     if drift:
         raise ConvergenceError(
@@ -920,6 +942,7 @@ def extract_route_projection(
 
     header_projection = decode_projection_header(encoded, source=route)
     body_projection = None
+    require_body_projection = require_body_projection or _is_release_manifest_route(route)
     if body or require_body_projection:
         body_projection = _body_projection(
             body,
