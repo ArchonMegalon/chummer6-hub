@@ -697,7 +697,9 @@ def _validate_native_manifest_claims(
         "downloads" if urlparse(source).path.rstrip("/").lower().endswith("/releases.json")
         else "artifacts"
     )
-    if native_field not in payload:
+    # Offline acceptance also calls this helper with a descriptive label.
+    # Only live routes identify a mandatory row collection by their URL.
+    if (handoff is not None or _is_release_manifest_route(source)) and native_field not in payload:
         raise ConvergenceError(f"{source}: manifest requires native {native_field} rows")
     for field in artifact_fields:
         artifacts = payload[field]
