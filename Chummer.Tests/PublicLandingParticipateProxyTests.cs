@@ -95,7 +95,7 @@ public sealed class PublicLandingParticipateProxyTests : IDisposable
         ViewResult view = Assert.IsType<ViewResult>(await controller.ParticipatePage(CancellationToken.None));
         var model = Assert.IsType<FirstPartyParticipateBoardViewModel>(view.Model);
 
-        Assert.Equal(enabled ? "https://public.getmetasurvey.com/survey/0123456789abcdef01234567" : null,
+        Assert.Equal(enabled ? "https://public.getmetasurvey.com/s/0123456789abcdef01234567" : null,
             model.StarterSurveyHref);
         Assert.Equal("/participate/board?embed=1", model.EmbeddedBoardHref);
         Assert.Equal("/participate/board", model.DirectBoardHref);
@@ -159,6 +159,18 @@ public sealed class PublicLandingParticipateProxyTests : IDisposable
         Assert.Contains("Adding notes and follow-up still happen on the board.", model.EntrySummary, StringComparison.Ordinal);
         Assert.StartsWith("Synced ", model.SyncedLabel, StringComparison.Ordinal);
         Assert.Single(model.BodyParagraphs);
+    }
+
+    [Fact]
+    public async Task MemberBoardSeparatesBothAssetRoutesAndRequiresBrowserConsent()
+    {
+        var factory = new RecordingAssetHttpClientFactory();
+        var controller = CreatePublicLandingController(factory, roadmapUrl: null, feedbackUrl: "", memberSignIn: true);
+        Assert.IsType<NotFoundResult>(await controller.ParticipateBoardProviderAssetProxy("media", "image.svg", default));
+        Assert.IsType<NotFoundResult>(await controller.RoadmapBoardProviderAssetProxy("cdn", "index.html", default));
+        Assert.IsType<UnauthorizedResult>(await controller.ParticipateMember(null, default));
+        Assert.Equal("private, no-store", controller.Response.Headers.CacheControl.ToString());
+        Assert.Null(factory.Request);
     }
 
     [Fact]
@@ -519,13 +531,16 @@ public sealed class PublicLandingParticipateProxyTests : IDisposable
         IWebHostEnvironment? webHostEnvironment = null,
         bool seedParticipateSnapshot = false,
         IMemoryCache? hostedBoardHtmlCache = null,
-        string? starterSurveyId = null)
+        string? starterSurveyId = null,
+        bool memberSignIn = false)
     {
         IConfiguration configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["CHUMMER_PRODUCTLIFT_FEEDBACK_URL"] = feedbackUrl,
                 ["CHUMMER_METASURVEY_STARTER_SURVEY_ID"] = starterSurveyId,
+                ["CHUMMER_PRODUCTLIFT_MEMBER_SSO_ENABLED"] = memberSignIn.ToString(),
+                ["CHUMMER_PRODUCTLIFT_EMBED_URL"] = memberSignIn ? ProductLiftMemberSignIn.Portal : null,
                 ["CHUMMER_PRODUCTLIFT_ROADMAP_URL"] = roadmapUrl,
                 ["CHUMMER_PUBLIC_BASE_URL"] = "https://chummer.run",
                 ["CHUMMER_PUBLIC_CANON_ROOT"] = RepoPaths.Root,

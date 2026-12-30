@@ -11,6 +11,181 @@ namespace Chummer.Tests;
 
 public sealed class IdentityLinkServiceTests
 {
+    [Fact]
+    public void ProductLiftUsesOneStoreSnapshot()
+    {
+        int CountReads(bool explicitLease)
+        {
+            using var remote = new TeableRevisionStoreTests.Remote();
+            using EmailFixture fixture = new(remote);
+            fixture.Links.AcceptVerifiedEmailSignIn("subject.member", "Runner", "runner@example.com");
+            int before = remote.GetRequests;
+            using var lease = explicitLease ? fixture.Store.Enter() : null;
+            Assert.NotNull(fixture.Links.ResolveProductLiftMember("subject.member", "runner@example.com"));
+            return remote.GetRequests - before;
+        }
+        int oneLease = CountReads(true);
+        Assert.True(oneLease > 0);
+        Assert.Equal(oneLease, CountReads(false));
+    }
+
+    [Theory]
+    [InlineData("runner@example.com", true)]
+    [InlineData("other@example.com", false)]
+    public void ProductLiftRequiresEmailAndGoogleProofsToAgree(string googleEmail, bool accepted)
+    {
+        using EmailFixture fixture = new();
+        fixture.Links.AcceptVerifiedEmailSignIn("subject.member", "Runner", "runner@example.com");
+        fixture.Links.LinkExternalIdentity(new("subject.member", "google", "google-member", googleEmail));
+        Assert.Equal(accepted, fixture.Links.ResolveProductLiftMember("subject.member", "runner@example.com").HasValue);
+    }
+
+    [Fact]
+    public void ProductLiftIgnoresUnverifiedProfileEmailAndPendingClaims()
+    {
+        using EmailFixture fixture = new();
+        new AccountService(fixture.Store).EnsureUser("subject.member", "Runner", "runner@example.com");
+        Assert.Null(fixture.Links.ResolveProductLiftMember("subject.member", "runner@example.com"));
+        fixture.Links.LinkEmail(new("subject.other", "runner@example.com"));
+        fixture.Links.AcceptVerifiedEmailSignIn("subject.member", "Runner", "runner@example.com");
+        Assert.NotNull(fixture.Links.ResolveProductLiftMember("subject.member", "runner@example.com"));
+    }
+
+    [Theory]
+    [InlineData("wrong-policy")]
+    [InlineData("wrong-provider")]
+    [InlineData("subject-conflict")]
+    public void ProductLiftRejectsInvalidGoogleProof(string corruption)
+    {
+        using EmailFixture fixture = new();
+        var link = fixture.Links.LinkExternalIdentity(new("subject.member", "google", "google-member", "runner@example.com"));
+        using (fixture.Store.Enter())
+        {
+            if (corruption == "subject-conflict")
+                fixture.Store.LinkedIdentities.Add(link with
+                {
+                    IdentityLinkId = "idl.conflict", UserId = "usr.missing", DisplayLabel = "other@example.com"
+                });
+            else fixture.Store.LinkedIdentities[0] = corruption == "wrong-policy"
+                ? link with { VerificationPolicy = "required" }
+                : link with { Provider = "facebook" };
+        }
+        Assert.Null(fixture.Links.ResolveProductLiftMember("subject.member", "runner@example.com"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProductLiftResolvesRealVerifiedLinksWithoutMutating(bool google)
+    {
+        using EmailFixture fixture = new();
+        var account = new AccountService(fixture.Store).EnsureUser("subject.member", "Safe Runner");
+        var link = google
+            ? fixture.Links.LinkExternalIdentity(new("subject.member", "google", "google-member", "runner@example.com", true))
+            : fixture.Links.LinkEmail(new("subject.member", "runner@example.com"));
+        if (!google) fixture.Links.ConfirmIdentityLink(new("subject.member", link.IdentityLinkId));
+        string users = JsonSerializer.Serialize(fixture.Store.UsersById);
+        string links = JsonSerializer.Serialize(fixture.Store.LinkedIdentities);
+        byte[] bytes = File.ReadAllBytes(fixture.Store.StoragePath);
+
+        var member = fixture.Links.ResolveProductLiftMember("subject.member", "RUNNER@example.com");
+
+        Assert.NotNull(member);
+        Assert.Equal((account.UserId, "runner@example.com", "Safe Runner"), member.Value);
+        Assert.Equal(users, JsonSerializer.Serialize(fixture.Store.UsersById));
+        Assert.Equal(links, JsonSerializer.Serialize(fixture.Store.LinkedIdentities));
+        Assert.Equal(bytes, File.ReadAllBytes(fixture.Store.StoragePath));
+        Assert.Null(fixture.Links.ResolveProductLiftMember("subject.missing", "runner@example.com"));
+        Assert.Equal(users, JsonSerializer.Serialize(fixture.Store.UsersById));
+    }
+
+    [Theory]
+    [InlineData("email", "pending_verification", true)]
+    [InlineData("email", "verified", false)]
+    [InlineData("email", "revoked", true)]
+    [InlineData("google", "verified", true)]
+    [InlineData("google", "PROVIDER_BACKED", true)]
+    [InlineData("google", "provider_backed", false)]
+    [InlineData("google", "revoked", true)]
+    public void ProductLiftRequiresTimestampedVerification(string provider, string status, bool timestamp)
+    {
+        using EmailFixture fixture = new();
+        var link = provider == "email"
+            ? fixture.Links.LinkEmail(new("subject.member", "runner@example.com"))
+            : fixture.Links.LinkExternalIdentity(new("subject.member", "google", "google-member", "runner@example.com"));
+        fixture.SetState(link, status, timestamp);
+        Assert.Null(fixture.Links.ResolveProductLiftMember("subject.member", "runner@example.com"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("changed@example.com")]
+    [InlineData("Runner <runner@example.com>")]
+    public void ProductLiftRequiresMatchingFreshEmail(string? email)
+    {
+        using EmailFixture fixture = new();
+        fixture.Links.AcceptVerifiedEmailSignIn("subject.member", "Runner", "runner@example.com");
+        Assert.Null(fixture.Links.ResolveProductLiftMember("subject.member", email));
+    }
+
+    [Theory]
+    [InlineData("Runner <runner@example.com>")]
+    [InlineData("runner@example.com.extra")]
+    [InlineData("Runner")]
+    public void ProductLiftDoesNotExtractEmailFromGoogleLabel(string label)
+    {
+        using EmailFixture fixture = new();
+        fixture.Links.LinkExternalIdentity(new("subject.member", "google", "google-member", label));
+        Assert.Null(fixture.Links.ResolveProductLiftMember("subject.member", "runner@example.com"));
+    }
+
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("competing")]
+    [InlineData("dangling")]
+    [InlineData("erased")]
+    [InlineData("wrong-subject")]
+    [InlineData("different-email")]
+    public void ProductLiftRejectsAmbiguousOrStaleOwnership(string corruption)
+    {
+        using EmailFixture fixture = new();
+        fixture.Links.AcceptVerifiedEmailSignIn("subject.member", "Runner", "runner@example.com");
+        var link = Assert.Single(fixture.Store.LinkedIdentities);
+        using (fixture.Store.Enter())
+        {
+            if (corruption == "erased") fixture.Store.UsersById.Remove(link.UserId);
+            else if (corruption == "wrong-subject")
+                fixture.Store.UsersById[link.UserId] = fixture.Store.UsersById[link.UserId] with { SubjectId = "subject.other" };
+            else
+            {
+                string owner = corruption == "competing"
+                    ? new AccountService(fixture.Store).EnsureUser("subject.other").UserId
+                    : corruption == "dangling" ? "usr.missing" : link.UserId;
+                fixture.Store.LinkedIdentities.Add(link with
+                {
+                    IdentityLinkId = "idl.conflicting", UserId = owner,
+                    ProviderSubject = corruption == "different-email" ? "other@example.com" : link.ProviderSubject
+                });
+            }
+        }
+        Assert.Null(fixture.Links.ResolveProductLiftMember("subject.member", "runner@example.com"));
+    }
+
+    [Theory]
+    [InlineData("runner@example.com", "SafeHandle", "SafeHandle")]
+    [InlineData("subject.member", "runner@example.com", "Chummer member")]
+    [InlineData("Runner", "SafeHandle", "Runner")]
+    public void ProductLiftUsesSafeAccountName(string displayName, string handle, string expected)
+    {
+        using EmailFixture fixture = new();
+        fixture.Links.AcceptVerifiedEmailSignIn("subject.member", "Runner", "runner@example.com");
+        var link = Assert.Single(fixture.Store.LinkedIdentities);
+        using (fixture.Store.Enter())
+            fixture.Store.UsersById[link.UserId] = fixture.Store.UsersById[link.UserId] with { DisplayName = displayName, Handle = handle };
+        Assert.Equal(expected, fixture.Links.ResolveProductLiftMember("subject.member", "runner@example.com")?.Name);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

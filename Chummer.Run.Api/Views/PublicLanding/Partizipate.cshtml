@@ -5,13 +5,13 @@
     ViewData["SurfaceClass"] = "surface-minimal surface-participate surface-partizipate";
 
     var hasHostedBoard = Model.EmbeddedBoardEnabled && !string.IsNullOrWhiteSpace(Model.EmbeddedBoardHref);
-    var showDirectLink = hasHostedBoard && Model.DirectBoardHref == Model.EmbeddedBoardHref;
+    var showDirectLink = !Model.MemberSignInEnabled && hasHostedBoard && Model.DirectBoardHref == Model.EmbeddedBoardHref;
 }
 
 <section class="participate-shell route-anchor-target" aria-labelledby="partizipate-title">
     <div class="participate-hosted">
         <h1 id="partizipate-title" class="sr-only">Participate</h1>
-        @if (Model.Chrome.Authenticated || Model.StarterSurveyHref is not null || showDirectLink)
+        @if (Model.MemberSignInEnabled || Model.Chrome.Authenticated || Model.StarterSurveyHref is not null || showDirectLink)
         {
             <nav class="participate-hosted__actions" aria-label="Participation links">
                 @if (Model.Chrome.Authenticated)
@@ -30,7 +30,32 @@
                 }
             </nav>
         }
-        @if (hasHostedBoard)
+        @if (Model.MemberSignInEnabled)
+        {
+            <div class="participate-member" data-chummer-member>
+                @if (Model.Chrome.Authenticated)
+                {
+                    <form class="participate-member__consent" data-chummer-member-form>
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="memberSession" value="@Model.MemberSession" />
+                        <p id="participate-member-privacy">Continuing shares your verified email, display name and board ID with ProductLift. Administrator logins remain separate.</p>
+                        <button class="button-like button-like--primary" type="button" data-chummer-member-continue aria-describedby="participate-member-privacy">Continue with Chummer</button>
+                        <p role="status" aria-live="polite" data-chummer-member-status></p>
+                        <a class="inline-link" href="/participate" data-chummer-member-reload hidden>Reload Participate</a>
+                        <noscript><p>Enable JavaScript to continue with Chummer.</p></noscript>
+                    </form>
+                    <div class="participate-hosted__frame-shell" data-chummer-member-frame hidden></div>
+                }
+                else
+                {
+                    <article class="participate-board-fallback">
+                        <p>Sign in with Chummer to participate, or use the survey above when available.</p>
+                        <a class="button-like button-like--primary" href="@Model.EntryHref">Sign in with Chummer</a>
+                    </article>
+                }
+            </div>
+        }
+        else if (hasHostedBoard)
         {
             <div class="participate-hosted__frame-shell" aria-labelledby="partizipate-title">
                 <iframe

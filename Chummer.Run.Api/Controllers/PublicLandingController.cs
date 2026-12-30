@@ -2297,10 +2297,64 @@ public sealed class PublicLandingController : Controller
         string? surveyId = _configuration["CHUMMER_METASURVEY_STARTER_SURVEY_ID"];
         if (surveyId is { Length: 24 } && surveyId.All(char.IsAsciiHexDigitLower))
         {
-            model = model with { StarterSurveyHref = $"https://public.getmetasurvey.com/survey/{surveyId}" };
+            model = model with { StarterSurveyHref = $"https://public.getmetasurvey.com/s/{surveyId}" };
+        }
+
+        if (ProductLiftMemberSignIn.IsConfigured(_configuration)
+            && model.EmbeddedBoardHref == ProductLiftMemberSignIn.Portal)
+        {
+            Response.Headers.CacheControl = "private, no-store";
+            model = model with
+            {
+                MemberSignInEnabled = true,
+                MemberSession = model.Chrome.Authenticated
+                    ? ProductLiftMemberSignIn.SessionBinding(Request, _configuration)
+                    : null
+            };
         }
 
         return View("~/Views/PublicLanding/Partizipate.cshtml", model);
+    }
+
+    [HttpPost("/participate/member")]
+    [ValidateAntiForgeryToken]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [RequestSizeLimit(8192)]
+    public async Task<IActionResult> ParticipateMember([FromForm] string? memberSession, CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        Response.Headers["Referrer-Policy"] = "no-referrer";
+        Response.Headers["X-Robots-Tag"] = "noindex";
+        if (!ProductLiftMemberSignIn.IsConfigured(_configuration))
+            return NotFound();
+        if (!ProductLiftMemberSignIn.MatchesRequest(Request, _configuration, memberSession))
+            return Unauthorized();
+
+        try
+        {
+            // Re-introspect on every deliberate click. Never create or relink a Chummer account here.
+            var subject = await _identity.RequireFreshSubjectAsync(Request, cancellationToken).ConfigureAwait(false);
+            if (subject.AccessToken != Request.Cookies[HubBrowserAuthConstants.AccessTokenCookieName])
+                return Unauthorized();
+            var member = _links.ResolveProductLiftMember(subject.SubjectId, subject.Email);
+            if (member is null)
+                return StatusCode(StatusCodes.Status403Forbidden);
+
+            string secret = await System.IO.File.ReadAllTextAsync(
+                "/run/chummer-productlift/sso.secret", cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            string token = ProductLiftMemberSignIn.Sign(member.Value, secret.TrimEnd('\r', '\n'), DateTimeOffset.UtcNow);
+            return new JsonResult(new { token });
+        }
+        catch (HubRequestAuthException ex)
+        {
+            return StatusCode(ex.StatusCode);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+            or HttpRequestException or CryptographicException)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
     }
 
     private async Task<IActionResult> ParticipateBoardFallbackAsync(
@@ -2880,6 +2934,10 @@ public sealed class PublicLandingController : Controller
 
     private async Task<IActionResult> HostedBoardProviderAssetProxyCore(string assetHost, string? assetPath, CancellationToken cancellationToken)
     {
+        // A signed board must never serve provider-controlled documents from the Hub origin.
+        if (ProductLiftMemberSignIn.IsConfigured(_configuration))
+            return NotFound();
+
         string normalizedHost = assetHost.Trim().ToLowerInvariant();
         if (normalizedHost is not ("media" or "cdn") || string.IsNullOrWhiteSpace(assetPath))
         {
