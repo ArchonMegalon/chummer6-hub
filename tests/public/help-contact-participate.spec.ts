@@ -83,6 +83,29 @@ test('help, contact, and participate keep public and private paths clear', async
   await expect(helpPage.getByRole('link', { name: 'Open downloads' })).toBeVisible();
   await expect(helpPage.getByRole('link', { name: 'Read the FAQ' })).toBeVisible();
   await expectAndroidStarterHelp(helpPage);
+  const answers = helpPage.getByRole('region', { name: 'Starter suggestions on Android' });
+  await expect(answers).toContainText('Play Internal 0.1.530 · SR5 Priority and Sum-to-Ten');
+  await expect(answers.locator('details')).toHaveCount(7);
+  await expect(answers.locator('form, input, iframe, script')).toHaveCount(0);
+  const topics = [
+    ['I tapped Send', 'do not send another request', 'introduction'],
+    ['How do I stop', 'Wait for confirmation from the service', 'introduction'],
+    ['Will Check save status', 'Check original AI request', 'introduction'],
+    ['Why couldn’t the app', 'No suggestion request was sent', 'quickstart'],
+    ['Can I continue', 'continue building manually', 'quickstart'],
+    ['How do I request three seats', 'enter 1 for Minimum drone Pilot', 'help-center'],
+    ['Why is Use preferences', 'do not resend', 'help-center'],
+  ];
+  for (const [question, instruction, guide] of topics) {
+    const item = answers.locator('details').filter({ has: helpPage.locator('summary', { hasText: question }) });
+    await item.locator('summary').click();
+    await expect(item.locator('p').first()).toBeVisible();
+    await expect(item.locator('p').first()).toContainText(instruction);
+    const link = item.getByRole('link');
+    await expect(link).toHaveAttribute('href', `https://chummer6.documentationai.com/${guide}`);
+    await expect(link).toHaveAttribute('referrerpolicy', 'no-referrer');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  }
   await helpPage.close();
 
   const contactPage = await openPublicPage(browser, '/contact');
@@ -93,6 +116,7 @@ test('help, contact, and participate keep public and private paths clear', async
   await expect(contactPage.locator('body')).not.toContainText('Public requests belong on Participate.');
   await expect(contactPage.getByRole('link', { name: 'Open Discord' })).toBeVisible();
   await expect(contactPage.getByRole('link', { name: 'Open private form' })).toHaveCount(0);
+  await expect(contactPage.locator('#android-starter-answers')).toHaveCount(0);
   await contactPage.close();
 
   const participatePage = await openPublicPage(browser, '/participate');
