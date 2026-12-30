@@ -1,4 +1,4 @@
-import { expect, test, type Browser } from 'playwright/test';
+import { expect, test, type Browser, type Page } from 'playwright/test';
 import { writeJsonArtifact } from './ux-artifacts';
 
 const baseUrl = process.env.BASE_URL?.trim() || 'https://chummer.run';
@@ -23,6 +23,14 @@ async function openPublicPage(browser: Browser, route: string) {
   throw lastNetworkError instanceof Error
     ? lastNetworkError
     : new Error(String(lastNetworkError));
+}
+
+async function expectAndroidStarterHelp(page: Page) {
+  const help = page.getByRole('link', { name: 'Android 0.1.530 · Starter suggestions help', exact: true });
+  await expect(help).toBeVisible();
+  await expect(help).toHaveAttribute('href', 'https://chummer6.documentationai.com/introduction');
+  await expect(help).toHaveAttribute('referrerpolicy', 'no-referrer');
+  await expect(help).toHaveAttribute('rel', 'noopener noreferrer');
 }
 
 test('help, contact, and participate keep public and private paths clear', async ({ request, browser }) => {
@@ -74,6 +82,7 @@ test('help, contact, and participate keep public and private paths clear', async
   await expect(helpPage.locator('body')).toContainText('Pick the next step');
   await expect(helpPage.getByRole('link', { name: 'Open downloads' })).toBeVisible();
   await expect(helpPage.getByRole('link', { name: 'Read the FAQ' })).toBeVisible();
+  await expectAndroidStarterHelp(helpPage);
   await helpPage.close();
 
   const contactPage = await openPublicPage(browser, '/contact');
@@ -91,6 +100,7 @@ test('help, contact, and participate keep public and private paths clear', async
   await expect(participatePage.locator('body')).not.toContainText('Public requests, clear bugs, useful ideas.');
   await expect(participatePage.locator('[data-chummer-participate-frame], .participate-board-fallback')).toHaveCount(1);
   await expect(participatePage.locator('body')).not.toContainText('ProductLift');
+  await expectAndroidStarterHelp(participatePage);
   await participatePage.close();
 
   const participateMode = participateText.includes('data-chummer-participate-frame')
