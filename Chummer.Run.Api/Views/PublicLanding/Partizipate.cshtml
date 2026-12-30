@@ -11,25 +11,23 @@
 <section class="participate-shell route-anchor-target" aria-labelledby="partizipate-title">
     <div class="participate-hosted">
         <h1 id="partizipate-title" class="sr-only">Participate</h1>
-        @if (Model.MemberSignInEnabled || Model.Chrome.Authenticated || Model.StarterSurveyHref is not null || showDirectLink)
-        {
-            <nav class="participate-hosted__actions" aria-label="Participation links">
-                @if (Model.Chrome.Authenticated)
-                {
-                    <a class="inline-link" href="/account">Back to account</a>
-                }
-                @if (Model.StarterSurveyHref is { } surveyHref)
-                {
-                    <a class="inline-link" href="@surveyHref" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
-                        Tried Starter suggestions on Android? Answer 3 questions on MetaSurvey
-                    </a>
-                }
-                @if (showDirectLink)
-                {
-                    <a class="inline-link" href="@Model.DirectBoardHref" target="_blank" rel="noopener noreferrer">Open board in a new tab</a>
-                }
-            </nav>
-        }
+        <nav class="participate-hosted__actions" aria-label="Participation links">
+            @if (Model.Chrome.Authenticated)
+            {
+                <a class="inline-link" href="/account">Back to account</a>
+            }
+            <partial name="_AndroidStarterHelp" />
+            @if (Model.StarterSurveyHref is { } surveyHref)
+            {
+                <a class="inline-link" href="@surveyHref" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
+                    Tried Starter suggestions on Android? Answer 3 questions on MetaSurvey
+                </a>
+            }
+            @if (showDirectLink)
+            {
+                <a class="inline-link" href="@Model.DirectBoardHref" target="_blank" rel="noopener noreferrer">Open board in a new tab</a>
+            }
+        </nav>
         @if (Model.MemberSignInEnabled)
         {
             <div class="participate-member" data-chummer-member>
