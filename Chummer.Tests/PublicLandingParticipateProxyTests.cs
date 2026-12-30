@@ -76,6 +76,31 @@ public sealed class PublicLandingParticipateProxyTests : IDisposable
         Assert.DoesNotContain("productlift.dev", model.EmbeddedBoardHref ?? string.Empty, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("0123456789abcdef01234567", true)]
+    [InlineData("0123456789abcdef0123456", false)]
+    [InlineData("0123456789abcdef01234567\n", false)]
+    [InlineData("0123456789abcdef0123456?", false)]
+    [InlineData("0123456789abcdef0123456Ｆ", false)]
+    [InlineData("https://example.org/survey", false)]
+    [InlineData("0123456789abcdef01234567?tracking=1", false)]
+    public async Task ParticipatePageOffersOnlyAnUntrackedPublicSurvey(string? configuredId, bool enabled)
+    {
+        var controller = CreatePublicLandingController(
+            new HostedBoardChromeHttpClientFactory(), starterSurveyId: configuredId);
+        controller.Request.QueryString = new QueryString("?runner=private&email=private&survey=other");
+
+        ViewResult view = Assert.IsType<ViewResult>(await controller.ParticipatePage(CancellationToken.None));
+        var model = Assert.IsType<FirstPartyParticipateBoardViewModel>(view.Model);
+
+        Assert.Equal(enabled ? "https://public.getmetasurvey.com/survey/0123456789abcdef01234567" : null,
+            model.StarterSurveyHref);
+        Assert.Equal("/participate/board?embed=1", model.EmbeddedBoardHref);
+        Assert.Equal("/participate/board", model.DirectBoardHref);
+    }
+
     [Fact]
     public async Task ParticipatePageKeepsTheFirstPartyBoardRouteFastInDevelopment()
     {
@@ -493,12 +518,14 @@ public sealed class PublicLandingParticipateProxyTests : IDisposable
         string feedbackUrl = HostedFeedbackUrl,
         IWebHostEnvironment? webHostEnvironment = null,
         bool seedParticipateSnapshot = false,
-        IMemoryCache? hostedBoardHtmlCache = null)
+        IMemoryCache? hostedBoardHtmlCache = null,
+        string? starterSurveyId = null)
     {
         IConfiguration configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["CHUMMER_PRODUCTLIFT_FEEDBACK_URL"] = feedbackUrl,
+                ["CHUMMER_METASURVEY_STARTER_SURVEY_ID"] = starterSurveyId,
                 ["CHUMMER_PRODUCTLIFT_ROADMAP_URL"] = roadmapUrl,
                 ["CHUMMER_PUBLIC_BASE_URL"] = "https://chummer.run",
                 ["CHUMMER_PUBLIC_CANON_ROOT"] = RepoPaths.Root,

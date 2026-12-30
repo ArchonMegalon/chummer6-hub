@@ -5,21 +5,33 @@
     ViewData["SurfaceClass"] = "surface-minimal surface-participate surface-partizipate";
 
     var hasHostedBoard = Model.EmbeddedBoardEnabled && !string.IsNullOrWhiteSpace(Model.EmbeddedBoardHref);
+    var showDirectLink = hasHostedBoard && Model.DirectBoardHref == Model.EmbeddedBoardHref;
 }
 
 <section class="participate-shell route-anchor-target" aria-labelledby="partizipate-title">
     <div class="participate-hosted">
         <h1 id="partizipate-title" class="sr-only">Participate</h1>
-        @if (Model.Chrome.Authenticated)
+        @if (Model.Chrome.Authenticated || Model.StarterSurveyHref is not null || showDirectLink)
         {
-            <a class="inline-link" href="/account">Back to account</a>
+            <nav class="participate-hosted__actions" aria-label="Participation links">
+                @if (Model.Chrome.Authenticated)
+                {
+                    <a class="inline-link" href="/account">Back to account</a>
+                }
+                @if (Model.StarterSurveyHref is { } surveyHref)
+                {
+                    <a class="inline-link" href="@surveyHref" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
+                        Tried Starter suggestions on Android? Answer 3 questions on MetaSurvey
+                    </a>
+                }
+                @if (showDirectLink)
+                {
+                    <a class="inline-link" href="@Model.DirectBoardHref" target="_blank" rel="noopener noreferrer">Open board in a new tab</a>
+                }
+            </nav>
         }
         @if (hasHostedBoard)
         {
-            @if (Model.DirectBoardHref == Model.EmbeddedBoardHref)
-            {
-                <a class="inline-link" href="@Model.DirectBoardHref" target="_blank" rel="noopener noreferrer">Open board in a new tab</a>
-            }
             <div class="participate-hosted__frame-shell" aria-labelledby="partizipate-title">
                 <iframe
                     class="participate-hosted__frame"
