@@ -11960,3 +11960,26 @@ body {
   grid-row: 2;
   grid-column: 1 / -1;
 }
+
+/* Explicit member consent stays visible above the isolated board frame. */
+.participate-hosted > .participate-member {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    gap: .75rem;
+}
+.participate-member__consent {
+    flex: 0 0 auto;
+    color: var(--minimal-muted);
+    font-size: .85rem;
+}
+.participate-member__consent p { margin: .35rem 0; }
+.participate-member > .participate-hosted__frame-shell {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 12rem;
+}
+.participate-member [hidden] { display: none; }
+.participate-member button:disabled { opacity: .65; cursor: default; }

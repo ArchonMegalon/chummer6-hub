@@ -1077,6 +1077,8 @@ public sealed record FirstPartyParticipateBoardViewModel(
     string? EntrySummary = null)
 {
     public string? StarterSurveyHref { get; init; }
+    public bool MemberSignInEnabled { get; init; }
+    public string? MemberSession { get; init; }
 }
 
 public sealed record FirstPartyParticipatePostViewModel(

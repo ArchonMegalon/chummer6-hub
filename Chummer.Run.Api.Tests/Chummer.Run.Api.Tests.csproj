@@ -78,6 +78,7 @@
     <Compile Include="..\Chummer.Tests\IdentityEmailTeablePersistenceTests.cs" Link="IdentityEmailTeablePersistenceTests.cs" />
     <Compile Include="..\Chummer.Tests\IdentityEmailWebhookAuthorizationTests.cs" Link="IdentityEmailWebhookAuthorizationTests.cs" />
     <Compile Include="..\Chummer.Tests\IdentityLinkServiceTests.cs" Link="IdentityLinkServiceTests.cs" />
+    <Compile Include="..\Chummer.Tests\ProductLiftMemberSignInTests.cs" Link="ProductLiftMemberSignInTests.cs" />
     <Compile Include="..\Chummer.Tests\IdentitySubjectErasureTests.cs" Link="IdentitySubjectErasureTests.cs" />
     <Compile Include="..\Chummer.Tests\IdentityTeablePersistenceTests.cs" Link="IdentityTeablePersistenceTests.cs" />
     <Compile Include="..\Chummer.Tests\IdentityEmailEntryTests.cs" Link="IdentityEmailEntryTests.cs" />

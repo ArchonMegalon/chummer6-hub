@@ -149,6 +149,7 @@
     <Compile Include="TeableImportantWorkServiceTests.cs" />
     <Compile Include="AccountCanonicalCaptureTests.cs" />
     <Compile Include="IdentityLinkServiceTests.cs" />
+    <Compile Include="ProductLiftMemberSignInTests.cs" />
     <Compile Include="GroupInviteFlowTests.cs" />
     <Compile Include="LedgerServiceTests.cs" />
     <Compile Include="UserExperienceServiceTests.cs" />

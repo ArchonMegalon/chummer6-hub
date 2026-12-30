@@ -462,7 +462,7 @@
                                             var renderedActionLabel = renderActionLabel(action);
                                             if (string.Equals(action.Href, "/logout", StringComparison.OrdinalIgnoreCase))
                                             {
-                                                <form method="post" action="/logout" class="site-account-menu__form">
+                                                <form method="post" action="/logout" data-chummer-member-logout class="site-account-menu__form">
                                                     @Html.AntiForgeryToken()
                                                     <button class="site-account-menu__button" type="submit">@renderedActionLabel</button>
                                                 </form>
@@ -489,7 +489,7 @@
                                     var renderedActionLabel = renderActionLabel(action);
                                     if (string.Equals(action.Href, "/logout", StringComparison.OrdinalIgnoreCase))
                                     {
-                                        <form method="post" action="/logout" class="action-form">
+                                        <form method="post" action="/logout" data-chummer-member-logout class="action-form">
                                             @Html.AntiForgeryToken()
                                             <button class="action-pill action-pill--@action.Tone" type="submit">@renderedActionLabel</button>
                                         </form>
@@ -572,7 +572,7 @@
                                             var renderedActionLabel = renderActionLabel(action);
                                             if (string.Equals(action.Href, "/logout", StringComparison.OrdinalIgnoreCase))
                                             {
-                                                <form method="post" action="/logout" class="site-account-menu__form">
+                                                <form method="post" action="/logout" data-chummer-member-logout class="site-account-menu__form">
                                                     @Html.AntiForgeryToken()
                                                     <button class="site-account-menu__button" type="submit">@renderedActionLabel</button>
                                                 </form>
@@ -599,7 +599,7 @@
                             var renderedActionLabel = renderActionLabel(action);
                             if (string.Equals(action.Href, "/logout", StringComparison.OrdinalIgnoreCase))
                             {
-                                <form method="post" action="/logout" class="action-form">
+                                <form method="post" action="/logout" data-chummer-member-logout class="action-form">
                                     @Html.AntiForgeryToken()
                                     <button class="action-pill action-pill--@action.Tone" type="submit">@renderedActionLabel</button>
                                 </form>
@@ -704,6 +704,7 @@
         </footer>
     }
 
+    <script src="~/js/participate-member.js" asp-append-version="true" defer></script>
     <script src="~/js/site.js" asp-append-version="true"></script>
     <script>
         (function () {

@@ -57,6 +57,62 @@ public sealed class IdentityLinkService
         _defaults = ResolveDefaults(_configuration);
     }
 
+    // Called only after fresh session introspection; cached profile email is not proof.
+    internal (string UserId, string Email, string Name)? ResolveProductLiftMember(string subjectId, string? freshEmail)
+    {
+        var subject = AccountService.NormalizeOptional(subjectId);
+        var email = AccountService.NormalizeOptional(freshEmail);
+        if (subject is null || email is null || !IsExactEmail(email)) return null;
+
+        using (_store.Enter())
+        {
+            if (!_store.UserIdBySubjectId.TryGetValue(subject, out var userId)
+                || !_store.UsersById.TryGetValue(userId, out var user)
+                || !Same(user.UserId, userId) || !Same(user.SubjectId, subject)
+                || _store.UsersById.Values.Count(candidate => Same(candidate.SubjectId, subject)) != 1
+                || _store.UserIdBySubjectId.Count(pair => Same(pair.Value, userId)) != 1)
+                return null;
+            _store.EnsureSubjectNotErasingLocked(subject);
+
+            var proofs = _store.LinkedIdentities.Where(link => link.VerifiedAtUtc is not null
+                && ((Same(link.Provider, "email") && Same(link.Status, "verified"))
+                    || (Same(link.Provider, "google") && link.Status == "provider_backed"
+                        && link.VerificationPolicy == "provider_backed")))
+                .ToArray();
+            var owned = proofs.Where(link => Same(link.UserId, userId)).ToArray();
+            if (owned.Length == 0
+                || owned.GroupBy(link => link.Provider, StringComparer.OrdinalIgnoreCase).Any(group => group.Count() > 1)
+                || owned.Any(link => string.IsNullOrWhiteSpace(link.ProviderSubject)
+                    || !IsExactEmail(ProofEmail(link)) || !Same(ProofEmail(link), email)))
+                return null;
+
+            // Reject both competing email ownership and a provider subject assigned twice,
+            // including dangling links whose former account has been erased.
+            if (_store.LinkedIdentities.Any(link => !Same(link.UserId, userId)
+                && !Same(link.Status, "revoked")
+                && (proofs.Contains(link) && Same(ProofEmail(link), email)
+                    || owned.Any(proof => Same(proof.Provider, "google") && Same(proof.Provider, link.Provider)
+                        && Same(proof.ProviderSubject, link.ProviderSubject)))))
+                return null;
+
+            var name = new[] { user.DisplayName, user.Handle }
+                .Select(AccountService.NormalizeOptional)
+                .FirstOrDefault(value => value is not null && !value.Contains('@')
+                    && !value.Any(char.IsControl) && !Same(value, subject) && !Same(value, userId)
+                    && !_store.LinkedIdentities.Any(link => Same(link.UserId, userId)
+                        && Same(value, link.ProviderSubject))) ?? "Chummer member";
+            return (userId, email.ToLowerInvariant(), name);
+        }
+
+        static bool Same(string? left, string? right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+        static string? ProofEmail(LinkedIdentityDto link) => Same(link.Provider, "email")
+            ? link.ProviderSubject : link.DisplayLabel;
+        static bool IsExactEmail(string? value) => value is not null
+            && System.Net.Mail.MailAddress.TryCreate(value, out var address)
+            && string.Equals(address.Address, value, StringComparison.Ordinal)
+            && value.Contains('@');
+    }
+
     public AccountLinkSummaryDto GetSummary(string subjectId)
     {
         using (_store.Enter())
