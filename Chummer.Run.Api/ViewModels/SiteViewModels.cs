@@ -1074,7 +1074,10 @@ public sealed record FirstPartyParticipateBoardViewModel(
     string? DirectBoardHref = null,
     string? EntryHref = null,
     string? EntryLabel = null,
-    string? EntrySummary = null);
+    string? EntrySummary = null)
+{
+    public string? StarterSurveyHref { get; init; }
+}
 
 public sealed record FirstPartyParticipatePostViewModel(
     string Id,

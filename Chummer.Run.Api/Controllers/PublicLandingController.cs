@@ -2290,7 +2290,17 @@ public sealed class PublicLandingController : Controller
     [Produces("text/html")]
     public async Task<IActionResult> ParticipatePage(CancellationToken cancellationToken)
     {
-        return await ParticipateBoardFallbackAsync(cancellationToken, "/participate").ConfigureAwait(false);
+        FirstPartyParticipateBoardViewModel model =
+            await BuildFirstPartyParticipateBoardAsync(cancellationToken).ConfigureAwait(false);
+
+        // Only the public landing page offers the survey. Never forward board, account or request parameters.
+        string? surveyId = _configuration["CHUMMER_METASURVEY_STARTER_SURVEY_ID"];
+        if (surveyId is { Length: 24 } && surveyId.All(char.IsAsciiHexDigitLower))
+        {
+            model = model with { StarterSurveyHref = $"https://public.getmetasurvey.com/survey/{surveyId}" };
+        }
+
+        return View("~/Views/PublicLanding/Partizipate.cshtml", model);
     }
 
     private async Task<IActionResult> ParticipateBoardFallbackAsync(

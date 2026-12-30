@@ -11943,16 +11943,20 @@ body {
 .shell-authenticated.route-participate .participate-shell {
   height: max(23rem, calc(100svh - 4.5rem));
 }
-.participate-hosted:has(> .inline-link) {
-  grid-template-columns: minmax(0, 1fr) auto;
+.participate-hosted__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: .75rem;
 }
-.participate-hosted > .inline-link {
-  grid-row: 1;
-  align-self: center;
+.participate-hosted__actions > .inline-link {
+  min-width: 0;
+  white-space: normal;
   font-size: .9rem;
   padding: .5rem;
 }
-.participate-hosted > .inline-link[target="_blank"] { grid-column: 2; }
 .participate-hosted > :is(.participate-hosted__frame-shell, .participate-board-fallback) {
+  grid-row: 2;
   grid-column: 1 / -1;
 }
