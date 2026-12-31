@@ -859,6 +859,31 @@ def _release_publication_lock(descriptor: int) -> None:
         pass
 
 
+def _open_private_stage(path: Path) -> tuple[int, int]:
+    """Pin a stage and its trusted parent without following either leaf link."""
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    parent_descriptor = os.open(path.parent, flags)
+    descriptor: int | None = None
+    try:
+        parent_metadata = os.fstat(parent_descriptor)
+        if (
+            parent_metadata.st_uid != os.getuid()
+            or stat.S_IMODE(parent_metadata.st_mode) & 0o022
+        ):
+            raise ProjectionBlocked("private stage parent is not trusted")
+        descriptor = os.open(path.name, flags, dir_fd=parent_descriptor)
+        metadata = os.fstat(descriptor)
+        if metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) & 0o022:
+            raise ProjectionBlocked("private stage directory is not trusted")
+        return parent_descriptor, descriptor
+    except BaseException:
+        if descriptor is not None:
+            os.close(descriptor)
+        os.close(parent_descriptor)
+        raise
+
+
 def _exclusive_snapshot_rename(source: Path, destination: Path) -> None:
     try:
         libc = ctypes.CDLL(None, use_errno=True)
@@ -866,11 +891,26 @@ def _exclusive_snapshot_rename(source: Path, destination: Path) -> None:
             rename_exclusive = getattr(libc, "renamex_np")
             rename_exclusive.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
             rename_exclusive.restype = ctypes.c_int
-            result = rename_exclusive(
-                os.fsencode(source),
-                os.fsencode(destination),
-                ctypes.c_uint(0x00000004),  # RENAME_EXCL
-            )
+            parent_descriptor, descriptor = _open_private_stage(source)
+            try:
+                original_mode = stat.S_IMODE(os.fstat(descriptor).st_mode)
+                # Darwin requires a writable source directory even when both
+                # names share a parent. Reseal the pinned inode on either outcome.
+                os.fchmod(descriptor, original_mode | stat.S_IWUSR)
+                try:
+                    result = rename_exclusive(
+                        os.fsencode(source),
+                        os.fsencode(destination),
+                        ctypes.c_uint(0x00000004),  # RENAME_EXCL
+                    )
+                    error_number = ctypes.get_errno()
+                finally:
+                    os.fchmod(descriptor, original_mode)
+                if result == 0:
+                    os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+                os.close(parent_descriptor)
         elif sys.platform.startswith("linux"):
             rename_exclusive = getattr(libc, "renameat2")
             rename_exclusive.argtypes = [
@@ -888,12 +928,12 @@ def _exclusive_snapshot_rename(source: Path, destination: Path) -> None:
                 os.fsencode(destination),
                 ctypes.c_uint(1),  # RENAME_NOREPLACE
             )
+            error_number = ctypes.get_errno()
         else:
             raise ProjectionBlocked("exclusive snapshot rename is unsupported on this host")
     except (AttributeError, OSError) as exc:
         raise ProjectionBlocked("exclusive snapshot rename is unavailable") from exc
     if result != 0:
-        error_number = ctypes.get_errno()
         if error_number in {errno.EEXIST, errno.ENOTEMPTY}:
             raise ProjectionBlocked("immutable public projection snapshot already exists")
         raise ProjectionBlocked(
@@ -915,25 +955,22 @@ def _snapshot_digest(
 
 
 def _remove_private_stage(path: Path) -> None:
-    def restore_private_permissions(
-        function,
-        raw_path: str,
-        _exception_info,
-    ) -> None:
-        try:
-            os.chmod(raw_path, 0o700)
-            function(raw_path)
-        except OSError as exc:
-            raise ProjectionBlocked(
-                "could not remove private public projection stage"
-            ) from exc
-
     try:
-        shutil.rmtree(path, onerror=restore_private_permissions)
+        parent_descriptor, descriptor = _open_private_stage(path)
     except FileNotFoundError:
         return
     except OSError as exc:
         raise ProjectionBlocked("could not remove private public projection stage") from exc
+    try:
+        # Unlink requires write permission on the containing directory, not the
+        # file. Never chmod callback paths: they may be links or untrusted dirs.
+        os.fchmod(descriptor, 0o700)
+        shutil.rmtree(path.name, dir_fd=parent_descriptor)
+    except OSError as exc:
+        raise ProjectionBlocked("could not remove private public projection stage") from exc
+    finally:
+        os.close(descriptor)
+        os.close(parent_descriptor)
 
 
 def _path_from_env(environment: Mapping[str, str], name: str) -> Path:

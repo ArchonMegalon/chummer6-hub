@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import errno
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -192,6 +194,175 @@ def valid_queue_fixture() -> str:
 
 
 class ReleaseProofAuthorityHardeningTests(unittest.TestCase):
+    def test_sealed_stage_cleanup_changes_directory_not_files_or_link_targets(self) -> None:
+        module = load_orchestrator()
+        with tempfile.TemporaryDirectory(prefix="hub-proof-cleanup-") as temp_dir:
+            root = Path(temp_dir)
+            stage = root / ".public-projection-snapshot.test"
+            stage.mkdir()
+            manifest = stage / module.SNAPSHOT_MANIFEST_NAME
+            manifest.write_bytes(b"sealed manifest")
+            manifest.chmod(0o444)
+            outside = root / "outside"
+            outside.mkdir()
+            sentinel = outside / "sentinel"
+            sentinel.write_bytes(b"untouched")
+            sentinel.chmod(0o444)
+            (stage / "link").symlink_to(outside, target_is_directory=True)
+            stage.chmod(0o555)
+            parent_mode = stat.S_IMODE(root.stat().st_mode)
+            original_rmtree = module.shutil.rmtree
+
+            def remove_writable_stage(path, *, dir_fd):
+                # This also detects the bug when the test runner has root privileges.
+                self.assertEqual(0o700, stat.S_IMODE(stage.stat().st_mode))
+                self.assertEqual(0o444, stat.S_IMODE(manifest.stat().st_mode))
+                self.assertEqual(parent_mode, stat.S_IMODE(root.stat().st_mode))
+                original_rmtree(path, dir_fd=dir_fd)
+
+            with (
+                mock.patch.object(module.os, "chmod", side_effect=AssertionError("path chmod")),
+                mock.patch.object(module.shutil, "rmtree", side_effect=remove_writable_stage),
+            ):
+                module._remove_private_stage(stage)
+            self.assertFalse(stage.exists())
+            self.assertEqual(b"untouched", sentinel.read_bytes())
+            self.assertEqual(0o444, stat.S_IMODE(sentinel.stat().st_mode))
+            module._remove_private_stage(stage)  # Missing stages remain harmless.
+
+    def test_stage_permission_changes_reject_links_and_untrusted_directories(self) -> None:
+        module = load_orchestrator()
+        with tempfile.TemporaryDirectory(prefix="hub-proof-untrusted-") as temp_dir:
+            root = Path(temp_dir)
+            target = root / "target"
+            target.mkdir()
+            link = root / "link"
+            link.symlink_to(target, target_is_directory=True)
+            untrusted = root / "untrusted"
+            untrusted.mkdir(mode=0o700)
+            untrusted.chmod(0o777)
+            child = untrusted / "stage"
+            child.mkdir()
+            linked_parent = root / "linked-parent"
+            linked_parent.symlink_to(target, target_is_directory=True)
+            (target / "stage").mkdir()
+            for path in (link, untrusted, child, linked_parent / "stage"):
+                for operation in ("cleanup", "darwin rename"):
+                    with (
+                        self.subTest(path=path, operation=operation),
+                        mock.patch.object(module.sys, "platform", "darwin"),
+                        mock.patch.object(module.ctypes, "CDLL", return_value=mock.Mock()),
+                        mock.patch.object(module.os, "fchmod") as chmod,
+                        self.assertRaises(module.ProjectionBlocked),
+                    ):
+                        try:
+                            if operation == "cleanup":
+                                module._remove_private_stage(path)
+                            else:
+                                module._exclusive_snapshot_rename(path, root / "published")
+                        finally:
+                            chmod.assert_not_called()
+            self.assertTrue(target.is_dir())
+            self.assertEqual(0o777, stat.S_IMODE(untrusted.stat().st_mode))
+
+    def test_darwin_exclusive_rename_restores_seal_and_preserves_errno(self) -> None:
+        module = load_orchestrator()
+        original_fchmod = module.os.fchmod
+        for error_number in (0, errno.EEXIST, errno.ENOTEMPTY, errno.EACCES, errno.EINVAL):
+            with (
+                self.subTest(errno=error_number),
+                tempfile.TemporaryDirectory(prefix="hub-proof-darwin-") as temp_dir,
+            ):
+                root = Path(temp_dir)
+                source = root / ".public-projection-snapshot.test"
+                destination = root / "published"
+                source.mkdir()
+                (source / "manifest").write_bytes(b"snapshot")
+                source.chmod(0o555)
+                parent_mode = stat.S_IMODE(root.stat().st_mode)
+                libc = mock.Mock()
+
+                def rename_exclusive(raw_source, raw_destination, flags):
+                    self.assertEqual(4, flags.value)
+                    self.assertEqual(os.fsencode(source), raw_source)
+                    self.assertEqual(os.fsencode(destination), raw_destination)
+                    self.assertEqual(0o755, stat.S_IMODE(source.stat().st_mode))
+                    self.assertEqual(parent_mode, stat.S_IMODE(root.stat().st_mode))
+                    if error_number == 0:
+                        os.rename(source, destination)
+                    module.ctypes.set_errno(error_number)
+                    return 0 if error_number == 0 else -1
+
+                def chmod_and_change_errno(descriptor, mode):
+                    original_fchmod(descriptor, mode)
+                    module.ctypes.set_errno(errno.EIO)
+
+                libc.renamex_np.side_effect = rename_exclusive
+                try:
+                    with (
+                        mock.patch.object(module.sys, "platform", "darwin"),
+                        mock.patch.object(module.ctypes, "CDLL", return_value=libc),
+                        mock.patch.object(module.os, "fchmod", side_effect=chmod_and_change_errno),
+                    ):
+                        if error_number:
+                            message = (
+                                "already exists"
+                                if error_number in (errno.EEXIST, errno.ENOTEMPTY)
+                                else f"errno {error_number}"
+                            )
+                            with self.assertRaisesRegex(module.ProjectionBlocked, message):
+                                module._exclusive_snapshot_rename(source, destination)
+                        else:
+                            module._exclusive_snapshot_rename(source, destination)
+                    remaining = source if error_number else destination
+                    self.assertEqual(0o555, stat.S_IMODE(remaining.stat().st_mode))
+                    self.assertEqual(b"snapshot", (remaining / "manifest").read_bytes())
+                    self.assertEqual(not bool(error_number), destination.exists())
+                    libc.renamex_np.assert_called_once()
+                finally:
+                    module._remove_private_stage(source if source.exists() else destination)
+
+    def test_native_exclusive_rename_never_overwrites_existing_entries(self) -> None:
+        module = load_orchestrator()
+        for entry_kind in ("absent", "empty directory", "file", "symlink"):
+            with (
+                self.subTest(entry=entry_kind),
+                tempfile.TemporaryDirectory(prefix="hub-proof-exclusive-") as temp_dir,
+            ):
+                root = Path(temp_dir)
+                source = root / ".public-projection-snapshot.test"
+                destination = root / "published"
+                source.mkdir()
+                (source / "manifest").write_bytes(b"snapshot")
+                source.chmod(0o555)
+                if entry_kind == "empty directory":
+                    destination.mkdir()
+                elif entry_kind == "file":
+                    destination.write_bytes(b"existing")
+                elif entry_kind == "symlink":
+                    destination.symlink_to(root / "missing")
+                before = destination.lstat() if entry_kind != "absent" else None
+                try:
+                    if before is None:
+                        module._exclusive_snapshot_rename(source, destination)
+                        self.assertFalse(source.exists())
+                        self.assertEqual(0o555, stat.S_IMODE(destination.stat().st_mode))
+                        self.assertEqual(b"snapshot", (destination / "manifest").read_bytes())
+                    else:
+                        with self.assertRaises(module.ProjectionBlocked):
+                            module._exclusive_snapshot_rename(source, destination)
+                        after = destination.lstat()
+                        self.assertEqual((before.st_dev, before.st_ino), (after.st_dev, after.st_ino))
+                        self.assertEqual(before.st_mode, after.st_mode)
+                        self.assertEqual(b"snapshot", (source / "manifest").read_bytes())
+                        self.assertEqual(0o555, stat.S_IMODE(source.stat().st_mode))
+                        if entry_kind == "file":
+                            self.assertEqual(b"existing", destination.read_bytes())
+                        elif entry_kind == "symlink":
+                            self.assertEqual(root / "missing", destination.readlink())
+                finally:
+                    module._remove_private_stage(source if source.exists() else destination)
+
     def test_post_current_fsync_failure_reports_exact_reconcile_state(self) -> None:
         module = load_orchestrator()
         with tempfile.TemporaryDirectory(prefix="hub-proof-reconcile-") as temp_dir:
