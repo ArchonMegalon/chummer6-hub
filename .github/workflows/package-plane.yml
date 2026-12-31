@@ -200,7 +200,8 @@ jobs:
   release-fallback-macos:
     # The release fallback runs shell and Python checks on native macOS.
     # Split the hosted queues so PRs use Intel and main keeps Apple Silicon.
-    runs-on: ${{ github.event_name == 'pull_request' && 'macos-26-intel' || 'macos-latest' }}
+    # The latest ARM image repeatedly failed to acquire a host on main.
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-26-intel' || 'macos-15' }}
     timeout-minutes: 20
     steps:
       - name: Check out exact source
