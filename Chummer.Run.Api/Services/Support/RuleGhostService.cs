@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Chummer.Control.Contracts.Support;
 using Chummer.Run.Api.Contracts;
 
@@ -11,9 +12,34 @@ public sealed class RuleGhostService
 
     private static readonly string[] RefusalTerms = ["quote", "verbatim", "full text", "page ", "chapter ", "table ", "scan", "pdf", "list every"];
     private static readonly string[] PrivateTerms = ["gm only", "secret", "private campaign", "hidden npc", "runner note"];
-    private static readonly string[] AmbiguousTerms = ["edge", "initiative", "matrix", "magic", "drain", "glitch", "armor", "damage", "availability"];
     private static readonly string[] Sr5Hints = ["sr5", "5e", "fifth edition", "fifth"];
     private static readonly string[] Sr6Hints = ["sr6", "6e", "sixth world", "sixth edition", "sixth"];
+    private static readonly (RuleTopic Topic, string[] Aliases)[] Topics =
+    [
+        (RuleTopic.Initiative, ["initiative"]),
+        (RuleTopic.Edge, ["edge"]),
+        (RuleTopic.Glitch, ["glitch", "glitches"]),
+        (RuleTopic.Backlash, ["drain", "fade", "fading"]),
+        (RuleTopic.Matrix, ["matrix", "overwatch"]),
+        (RuleTopic.Damage, ["damage", "wound", "wounds"]),
+        (RuleTopic.Gear, ["availability", "illegal", "gear"]),
+        // These known topics have no reviewed answer and must not be hidden by another match.
+        (RuleTopic.Magic, ["magic"]),
+        (RuleTopic.Armor, ["armor"])
+    ];
+
+    private enum RuleTopic
+    {
+        Initiative,
+        Edge,
+        Glitch,
+        Backlash,
+        Matrix,
+        Damage,
+        Gear,
+        Magic,
+        Armor
+    }
 
     private readonly AnswerlyHumanizerAdapter _humanizer;
 
@@ -59,7 +85,7 @@ public sealed class RuleGhostService
                 "Rules help summarizes owned material instead of reproducing it.");
         }
 
-        if (rulesetId == "auto" && AmbiguousTerms.Any(lowered.Contains))
+        if (rulesetId == "auto")
         {
             return Clarify(
                 rulesetId,
@@ -71,21 +97,25 @@ public sealed class RuleGhostService
                 ]);
         }
 
-        if (lowered.Contains("initiative"))
+        RuleTopic[] topics = Topics
+            .Where(item => item.Aliases.Any(alias => ContainsTerm(lowered, alias)))
+            .Select(item => item.Topic)
+            .ToArray();
+        RuleTopic? topic = topics.Length == 1 ? topics[0] : null;
+
+        if (topic == RuleTopic.Initiative)
         {
             return SafeAnswer(
                 normalized,
                 rulesetId,
                 rulesetId == "sr5"
-                    ? "In SR5, initiative is mainly about how often you act in a pass and how quickly your score falls as passes advance. Build the score from your relevant initiative stats plus the normal edition-specific roll, then act from highest to lowest and reduce the score between passes."
-                    : rulesetId == "sr6"
-                        ? "In SR6, initiative is still turn order, but the flow is flatter and easier to read at the table than older pass-heavy loops. Build the score from the edition's initiative pieces, sort from highest to lowest, and resolve actions in order while using the current round structure."
-                        : "Initiative decides action order, but the exact loop changes between SR5 and SR6. If you tell me the edition, I can summarize the concrete sequence in plain language.",
+                    ? "In SR5, act in descending order of Initiative Score. After a pass, reduce each score by 10. Anyone with a positive score gets another pass."
+                    : "In SR6, roll initiative and resolve turns from highest to lowest. Your available Major and Minor Actions determine what you can do on your turn.",
                 InitiativeCitations(rulesetId),
                 "medium");
         }
 
-        if (lowered.Contains("edge"))
+        if (topic == RuleTopic.Edge)
         {
             return SafeAnswer(
                 normalized,
@@ -99,8 +129,24 @@ public sealed class RuleGhostService
                 "medium");
         }
 
-        if (lowered.Contains("glitch"))
+        if (topic == RuleTopic.Glitch)
         {
+            if (rulesetId == "sr5")
+            {
+                // Reviewed against SR5DiceProvider.Evaluate. These are fixed
+                // examples, never a calculation from opaque user prose.
+                return SafeAnswer(
+                    normalized,
+                    rulesetId,
+                    "In SR5, a glitch occurs when more than half the dice show 1. Exactly half does not trigger a glitch. "
+                    + "A 5 or 6 counts as a hit. A glitch with zero hits is critical. "
+                    + "For example, 1, 1, 1, 5 gives one hit and an ordinary glitch. "
+                    + "Changing the 5 to a 4 makes it a critical glitch.",
+                    [new RuleGhostCitation("Shadowrun Fifth Edition Core Rulebook", "Glitches, pp. 44–45",
+                        "Check the number of ones first, then whether the roll had any hits.")],
+                    "high");
+            }
+
             return SafeAnswer(
                 normalized,
                 rulesetId,
@@ -109,7 +155,7 @@ public sealed class RuleGhostService
                 "medium");
         }
 
-        if (lowered.Contains("drain") || lowered.Contains("fade"))
+        if (topic == RuleTopic.Backlash)
         {
             return SafeAnswer(
                 normalized,
@@ -119,7 +165,7 @@ public sealed class RuleGhostService
                 "medium");
         }
 
-        if (lowered.Contains("matrix") || lowered.Contains("overwatch"))
+        if (topic == RuleTopic.Matrix)
         {
             return SafeAnswer(
                 normalized,
@@ -131,7 +177,7 @@ public sealed class RuleGhostService
                 rulesetId == "auto" ? "needs_edition" : "medium");
         }
 
-        if (lowered.Contains("damage") || lowered.Contains("wound"))
+        if (topic == RuleTopic.Damage)
         {
             return SafeAnswer(
                 normalized,
@@ -141,12 +187,12 @@ public sealed class RuleGhostService
                 "medium");
         }
 
-        if (lowered.Contains("availability") || lowered.Contains("illegal") || lowered.Contains("gear"))
+        if (topic == RuleTopic.Gear)
         {
             return SafeAnswer(
                 normalized,
                 rulesetId,
-                "For gear questions, separate three things: whether the item is allowed at your table stage, how hard it is to legally obtain, and what hidden upkeep or license pressure it creates later. If you name the item and edition, I can summarize the practical answer instead of guessing.",
+                "Check whether your campaign allows the item at this stage, then check its Availability and legal status. Tell me the item and whether you are in creation or Career.",
                 CommonCoreCitations(rulesetId, "Gear acquisition posture", "Acquisition is easier to summarize when the item and edition are explicit."),
                 "medium");
         }
@@ -183,7 +229,7 @@ public sealed class RuleGhostService
             ForbiddenToAnswerly: ["sourcebook_text", "sourcebook_tables", "private_campaign_state", "secrets"],
             HumanizerInstruction: "Paraphrase the safe rules summary without reproducing book wording, pages, or tables.",
             FallbackMessage: "I can give a safe summary once you narrow the edition and mechanic.");
-        RuleSafeOutputGateResult result = _humanizer.Humanize(packet);
+        RuleSafeOutputGateResult result = _humanizer.RenderReviewedSummary(packet);
         string safeAnswer = result.Allowed ? result.Output : packet.FallbackMessage;
         return new RuleGhostResponse(
             Answer: safeAnswer,
@@ -194,8 +240,8 @@ public sealed class RuleGhostService
             Citations: citations,
             SafeFollowUps:
             [
-                "Tell me the edition if you want the tighter answer.",
-                "Name the exact action or item if you want a sharper summary."
+                "Which part of this rule is unclear?",
+                "What action or item are you using?"
             ]);
     }
 
@@ -260,28 +306,23 @@ public sealed class RuleGhostService
     private static string ResolveRuleset(string? preferredRuleset, string loweredQuestion)
     {
         string normalized = (preferredRuleset ?? string.Empty).Trim().ToLowerInvariant();
-        if (normalized is "sr5" or "5e" or "fifth")
+        bool sr5 = Sr5Hints.Any(hint => ContainsTerm(loweredQuestion, hint));
+        bool sr6 = Sr6Hints.Any(hint => ContainsTerm(loweredQuestion, hint));
+        string preferred = Sr5Hints.Contains(normalized) ? "sr5"
+            : Sr6Hints.Contains(normalized) ? "sr6"
+            : "auto";
+
+        if ((normalized.Length > 0 && normalized != "auto" && preferred == "auto")
+            || (sr5 && sr6) || (sr5 && preferred == "sr6") || (sr6 && preferred == "sr5"))
         {
-            return "sr5";
+            return "auto";
         }
 
-        if (normalized is "sr6" or "6e" or "sixth")
-        {
-            return "sr6";
-        }
-
-        if (Sr5Hints.Any(loweredQuestion.Contains))
-        {
-            return "sr5";
-        }
-
-        if (Sr6Hints.Any(loweredQuestion.Contains))
-        {
-            return "sr6";
-        }
-
-        return "auto";
+        return sr5 ? "sr5" : sr6 ? "sr6" : preferred;
     }
+
+    private static bool ContainsTerm(string value, string term)
+        => Regex.IsMatch(value, $@"\b{Regex.Escape(term)}\b", RegexOptions.CultureInvariant);
 
     private static string? NormalizeOptional(string? value, string parameterName, int maxLength)
     {

@@ -13,6 +13,11 @@ public sealed class AnswerlyHumanizerAdapter
         _outputGate = outputGate;
     }
 
+    // First-party topic summaries need no remote humanizer. An unavailable
+    // provider never exempts the reviewed text from the same output checks.
+    internal RuleSafeOutputGateResult RenderReviewedSummary(RuleSafeAnswerPacket packet)
+        => _policy.CanUseHumanizer ? Humanize(packet) : _outputGate.Enforce(packet, packet.SafeSummary);
+
     public RuleSafeOutputGateResult Humanize(RuleSafeAnswerPacket packet)
     {
         if (!_policy.CanUseHumanizer)
